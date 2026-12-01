@@ -1,0 +1,7 @@
+{
+  "uuid": "earth-wallpaper@screen-background",
+  "name": "Earth Wallpaper",
+  "description": "Affiche les fenêtres earth-wallpaper dans le calque du fond d'écran (sous les icônes du bureau).",
+  "shell-version": ["45", "46", "47", "48"],
+  "version": 1
+}
