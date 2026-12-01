@@ -101,3 +101,13 @@ L'animation est suspendue (SIGSTOP) pendant que la session est verrouillée.
 - Un premier prototype utilisait WebKitGTK et three.js. Il a été abandonné : sur
   cette machine (Intel UHD 630 + Quadro P600), le moteur DMA-BUF de WebKitGTK fige
   `requestAnimationFrame`, et le moteur de repli consommait plus de 300 % de CPU.
+
+## Licence
+
+Code sous licence [MIT](LICENSE).
+
+Les textures de `assets/textures/` proviennent des exemples de
+[three.js](https://github.com/mrdoob/three.js) (licence MIT) et sont dérivées
+d'images de la NASA (domaine public). Les données téléchargées au lancement
+restent soumises aux conditions de leurs fournisseurs : CelesTrak, USGS, EMSC,
+NOAA SWPC et *live-cloud-maps*.
