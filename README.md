@@ -3,6 +3,8 @@
 Fond d'écran animé pour GNOME (X11) : la Terre en 3D avec ses ~13 000 satellites
 actifs, à leur position réelle, calculée en continu.
 
+![Vue principale : la Terre, les satellites, les séismes de la semaine et la légende](docs/hero.jpg)
+
 - **Terre** : jour/nuit au vrai terminateur (position du Soleil calculée), lumières
   des villes côté nuit, reflet du Soleil sur les océans, nuages, halo atmosphérique.
   La rotation suit le temps sidéral réel.
@@ -28,6 +30,10 @@ actifs, à leur position réelle, calculée en continu.
   - écran principal : `hero`, la Terre décalée à droite, avec l'heure UTC et la légende ;
   - écrans secondaires : `wide`, vue lointaine avec l'anneau géostationnaire, puis
     `limb`, survol en orbite basse face à l'horizon.
+
+| `wide` | `limb` |
+|---|---|
+| ![Vue lointaine avec l'anneau des satellites géostationnaires](docs/wide.jpg) | ![Survol en orbite basse, côté nuit, face à l'horizon](docs/limb.jpg) |
 
 ## Installation
 
