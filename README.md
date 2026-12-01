@@ -1,6 +1,6 @@
 # Earth Wallpaper
 
-Fond d'écran animé pour GNOME (X11) : la Terre en 3D avec ses ~13 000 satellites
+Fond d'écran animé pour GNOME (X11) : la Terre en 3D avec ses ~16 000 satellites
 actifs, à leur position réelle, calculée en continu.
 
 ![Vue principale : la Terre, les satellites, les séismes de la semaine et la légende](docs/hero.jpg)
