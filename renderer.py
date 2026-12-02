@@ -6,15 +6,17 @@ seul pour tester :  renderer.py --windowed --view hero
 """
 
 import argparse
+import json
 import math
 import os
+import random
 import time
 from pathlib import Path
 
 import glfw
 import moderngl
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from sgp4.api import Satrec, SatrecArray
 
 ROOT = Path(__file__).resolve().parent
@@ -24,6 +26,10 @@ QUAKE_FILE = ROOT / "data" / "quakes.json"
 AURORA_PNG = ROOT / "data" / "aurora.png"
 AURORA_META = ROOT / "data" / "aurora.json"
 CLOUD_FILE = ROOT / "data" / "clouds.jpg"
+PLANE_FILE = ROOT / "data" / "planes.json"
+CAPITALS_FILE = ROOT / "assets" / "capitals.json"
+FLAGS = ROOT / "assets" / "flags"
+ICAO_FILE = ROOT / "assets" / "icao_ranges.json"
 FONT = "/usr/share/fonts/truetype/ubuntu/Ubuntu-L.ttf"
 FONT_REG = "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"
 
@@ -43,12 +49,27 @@ STYLES = {
     "heo": ((0.85, 0.55, 1.0), 1.4, "elliptiques"),
 }
 CONSTELLATION_LEO = ((0.35, 1.0, 0.8), 1.0)   # OneWeb, Kuiper
+# visite : catégorie de satellite tirée (poids), et son nom dans la légende
+SAT_PICK = {"station": 0.08, "starlink": 0.27, "leo": 0.3, "meo": 0.13, "geo": 0.12, "heo": 0.1}
+SAT_KIND = {"station": "station spatiale", "starlink": "Starlink", "leo": "orbite basse",
+            "meo": "orbite moyenne", "geo": "géostationnaire", "heo": "orbite elliptique"}
 QUAKE_COLOR = (1.0, 0.32, 0.10)
 AURORA_COLOR = (0.25, 1.0, 0.55)
+PLANE_COLOR = (1.0, 0.90, 0.72)
+PLANE_GAIN = 0.55               # trafic dense (Europe) : éviter une tache blanche
+PLANE_TRAIL = 600.0             # traînée : les 10 dernières minutes de vol
+PLANE_MAX_AGE = 3600.0          # sans nouvelles données, un avion s'efface au bout d'une heure
 # Deux couches d'aurore : verte (oxygène, ~110 km) puis rouge plus haut (~250 km)
 AURORA_LAYERS = ((1.017, (0.25, 1.0, 0.50), 0.8), (1.038, (1.0, 0.22, 0.42), 0.25))
 QUAKE_WINDOW = 7 * 86400        # séismes affichés : la dernière semaine
 QUAKE_LABEL_MAG = 5.5           # nom affiché (vue principale) au-delà, pendant 48 h
+TOUR_DWELL = 24.0               # visite des capitales : secondes passées sur chacune
+TOUR_NEAR = 2.75                # distance de la caméra au centre de la Terre (rayons), au-dessus d'une capitale
+TOUR_FAR = 5.4                  # recul maximal pendant un long trajet (Terre entière)
+TOUR_PUSH = 0.09                # lent rapprochement pendant l'arrêt (part de la hauteur)
+TOUR_VEHICLE = 0.25             # part des étapes consacrées à un avion ou un satellite
+TOUR_TILT = 14 * math.pi / 180  # vue légèrement oblique, depuis le sud
+TOUR_FPS = 30                   # cadence pendant les trajets (fluidité), sinon --fps
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +354,37 @@ void main() {
 }
 """
 
+PLANE_VS = """
+#version 330
+uniform mat4 uProj, uView, uModel; uniform float uNow, uScale, uTrail;
+in vec3 in_p; in vec3 in_u; in float in_alt; in float in_speed; in float in_t0; in float in_k;
+out float vA;
+const float R = 6371000.0;
+void main() {
+    float age = uNow - in_t0;
+    // estime : l'avion poursuit son grand cercle à vitesse constante
+    float th = in_speed * (age - in_k * uTrail) / R;
+    vec3 p = (in_p * cos(th) + in_u * sin(th)) * (1.003 + in_alt / R);
+    vec4 mv = uView * uModel * vec4(p, 1.0);
+    gl_Position = uProj * mv;
+    gl_PointSize = clamp(1.9 * uScale * 6.0 / -mv.z, 1.3, 2.4);
+    float fade = 1.0 - smoothstep(2700.0, 3600.0, age);
+    vA = fade * (1.0 - in_k) * step(age, 3600.0);
+}
+"""
+
+PLANE_FS = """
+#version 330
+uniform vec3 uColor; uniform float uPoint;
+in float vA;
+out vec4 fragColor;
+void main() {
+    float a = vA;
+    if (uPoint > 0.5) a *= smoothstep(1.0, 0.3, length(gl_PointCoord - 0.5) * 2.0);
+    fragColor = vec4(uColor * a, 1.0);
+}
+"""
+
 QUAKE_VS = """
 #version 330
 uniform mat4 uProj, uView, uModel; uniform float uNow;
@@ -386,9 +438,10 @@ void main() { vUv = vec2(in_pos.x, 1.0 - in_pos.y); gl_Position = vec4(uRect.xy 
 QUAD_FS = """
 #version 330
 uniform sampler2D tex;
+uniform float uAlpha;
 in vec2 vUv;
 out vec4 fragColor;
-void main() { fragColor = texture(tex, vUv); }
+void main() { fragColor = texture(tex, vUv) * uAlpha; }   // alpha prémultiplié
 """
 
 
@@ -417,7 +470,7 @@ def classify(name, sat, norad):
 class Catalog:
     def __init__(self, path):
         lines = [ln.rstrip() for ln in path.read_text(errors="replace").splitlines() if ln.strip()]
-        sats, colors, sizes, cats, stations = [], [], [], [], []
+        sats, colors, sizes, cats, stations, names, norads = [], [], [], [], [], [], []
         for i in range(1, len(lines)):
             if not (lines[i].startswith("2 ") and lines[i - 1].startswith("1 ")):
                 continue
@@ -435,6 +488,8 @@ class Catalog:
             if cat == "station":
                 stations.append((len(sats), STATIONS[norad], sat))
             sats.append(sat)
+            names.append(name)
+            norads.append(norad)
             colors.append(color)
             sizes.append(size)
             cats.append(cat)
@@ -444,6 +499,16 @@ class Catalog:
         self.sizes = np.array(sizes, dtype="f4")
         self.counts = {k: cats.count(k) for k in STYLES}
         self.stations = stations
+        self.sats, self.names, self.norads, self.cats = sats, names, norads, cats
+
+    @staticmethod
+    def state(sat, t):
+        """Position (rayons terrestres, repère du rendu) et vitesse (km/s) d'un satellite, ou None."""
+        jd = julian(t)
+        e, r, v = sat.sgp4(math.floor(jd), jd - math.floor(jd))
+        if e != 0:
+            return None
+        return np.array([r[0], r[2], -r[1]]) / R_EARTH, float(np.linalg.norm(v))
 
     def positions(self, t):
         jd = julian(t)
@@ -470,6 +535,14 @@ def load_quakes(path, now):
     events = json.loads(path.read_text())["events"]
     return sorted((e[1:] for e in events if now - QUAKE_WINDOW < e[1] <= now + 60),
                   key=lambda e: e[0])
+
+
+def load_planes(path):
+    """Avions en vol : tableau (lat, lon, alt m, cap °, vitesse m/s, t) et identités (adresse OACI, indicatif, type)."""
+    d = json.loads(path.read_text())
+    rows = np.array(d["planes"], dtype="f8").reshape(-1, 6)
+    ids = d.get("ids") or [["", "", ""]] * len(rows)
+    return rows, ids
 
 
 def surface_point(lat, lon):
@@ -554,6 +627,145 @@ class ClickThrough:
 
 
 # ---------------------------------------------------------------------------
+# Visite des capitales (vue principale)
+# ---------------------------------------------------------------------------
+def _smooth(x):
+    x = min(max(x, 0.0), 1.0)
+    return x * x * x * (x * (x * 6 - 15) + 10)
+
+
+def _latlon(v):
+    """Latitude, longitude (degrés) et rayon d'une position, dans le repère du rendu."""
+    r = float(np.linalg.norm(v))
+    return (math.degrees(math.asin(min(max(v[1] / r, -1.0), 1.0))),
+            math.degrees(math.atan2(-v[2], v[0])), r)
+
+
+class Stop:
+    """Une étape de la visite : un point à survoler (fixe ou mobile) et sa légende."""
+
+    def __init__(self, key, pos, title, subtitle, detail, flag=None, dot=None,
+                 h=TOUR_NEAR - 1, tilt=TOUR_TILT):
+        self.key, self.pos = key, pos          # pos(now, rot) -> position (rayons terrestres)
+        self.title, self.subtitle, self.detail = title, subtitle, detail
+        self.flag, self.dot = flag, dot        # code pays du drapeau, ou couleur d'une pastille
+        self.h, self.tilt = h, tilt            # hauteur de la caméra au-dessus du point, inclinaison
+
+
+def _coords(lat, lon):
+    return (f"{abs(lat):.2f}° {'N' if lat >= 0 else 'S'} · "
+            f"{abs(lon):.2f}° {'E' if lon >= 0 else 'O'}").replace(".", ",")
+
+
+class CapitalTour:
+    """Vol d'une capitale à l'autre, dans un ordre aléatoire qui passe par tous les pays.
+
+    Chaque étape : un trajet (4 à 8,5 s selon la distance, avec un recul d'autant
+    plus grand que le saut est long), puis un arrêt de TOUR_DWELL secondes. De temps
+    en temps (TOUR_VEHICLE), l'étape est un avion ou un satellite tiré au hasard,
+    que la caméra suit. Le trajet interpole latitude et longitude séparément plutôt
+    que de suivre le grand cercle : il ne survole jamais un pôle, où « le nord en
+    haut » basculerait.
+    """
+
+    def __init__(self, start=None, vehicles=None):
+        self.caps = json.loads(CAPITALS_FILE.read_text(encoding="utf-8"))
+        for c in self.caps:
+            c["p"] = surface_point(c["lat"], c["lon"])
+        self.country = {c["cc"]: c["country"] for c in self.caps}
+        self.vehicles = vehicles               # vehicles(now, kind) -> Stop ou None
+        self.first = start
+        self.order = []
+        self.cur = self.prev = None
+        self.t0 = None
+        self.fly = 6.0
+        self.flying = True
+        self.alpha = 0.0
+        self.target = None
+
+    def _capital(self, i):
+        c = self.caps[i]
+        p = c["p"]
+        return Stop(c["cc"], lambda now, rot: rot @ p, c["capital"], c["country"].upper(),
+                    _coords(c["lat"], c["lon"]), flag=c["cc"])
+
+    def _next(self, now, first=None):
+        if first in ("avion", "satellite") and self.vehicles:
+            stop = self.vehicles(now, first)
+            if stop:
+                return stop
+        elif first:
+            for i, c in enumerate(self.caps):
+                if c["cc"] == first.lower():
+                    return self._capital(i)
+            print(f"capitale inconnue : {first}", flush=True)
+        elif self.vehicles and random.random() < TOUR_VEHICLE:
+            stop = self.vehicles(now, None)
+            if stop:
+                return stop
+        if not self.order:
+            self.order = random.sample(range(len(self.caps)), len(self.caps))
+        return self._capital(self.order.pop())
+
+    @property
+    def capital(self):
+        return self.cur
+
+    def _advance(self, t, now, rot):
+        if self.t0 is None:
+            self.t0, self.cur = t, self._next(now, self.first)
+        if t - self.t0 > 3 * (self.fly + TOUR_DWELL):   # retour de veille : repartir de là
+            self.t0 = t - self.fly - TOUR_DWELL
+        while t - self.t0 >= self.fly + TOUR_DWELL:
+            self.t0 += self.fly + TOUR_DWELL
+            self.prev, self.cur = self.cur, self._next(now)
+            if self.cur.key == self.prev.key:            # nouveau tirage qui repartirait sur place
+                self.cur = self._next(now)
+            la0, lo0, _ = _latlon(self.prev.pos(now, rot))
+            la1, lo1, _ = _latlon(self.cur.pos(now, rot))
+            ang = math.acos(min(max(math.sin(la0 * DEG) * math.sin(la1 * DEG) + math.cos(la0 * DEG)
+                                    * math.cos(la1 * DEG) * math.cos((lo1 - lo0) * DEG), -1.0), 1.0))
+            dlon = abs((lo1 - lo0 + 180) % 360 - 180) * DEG
+            self.fly = 4.0 + 4.5 * max(ang, 0.7 * dlon) / math.pi      # 4 à 8,5 s
+
+    def camera(self, t, now, rot):
+        """Œil et point visé, pour l'instant t (horloge murale), now (temps simulé) et la rotation de la Terre."""
+        self._advance(t, now, rot)
+        u = t - self.t0
+        cur, prev = self.cur, self.prev
+        self.target = cur.pos(now, rot)
+        la1, lo1, r1 = _latlon(self.target)
+        self.flying = u < self.fly
+        if self.flying:
+            s = _smooth(u / self.fly)
+            if prev is None:
+                lat, lon, r, tilt = la1, lo1, r1, cur.tilt
+                e = TOUR_FAR + (r1 + cur.h - TOUR_FAR) * s
+            else:
+                la0, lo0, r0 = _latlon(prev.pos(now, rot))
+                dlon = (lo1 - lo0 + 180) % 360 - 180
+                lat, lon, r = la0 + (la1 - la0) * s, lo0 + dlon * s, r0 + (r1 - r0) * s
+                tilt = prev.tilt + (cur.tilt - prev.tilt) * s
+                ang = math.acos(min(max(math.sin(la0 * DEG) * math.sin(la1 * DEG) + math.cos(la0 * DEG)
+                                        * math.cos(la1 * DEG) * math.cos(dlon * DEG), -1.0), 1.0))
+                e0, e1 = r0 + prev.h * (1 - TOUR_PUSH), r1 + cur.h
+                bump = max(0.0, TOUR_FAR - (e0 + e1) / 2) * min(1.0, ang / (math.pi / 2)) ** 0.8
+                e = e0 + (e1 - e0) * s + bump * math.sin(math.pi * s)
+            self.alpha = 0.0
+        else:
+            w = (u - self.fly) / TOUR_DWELL
+            lat, lon, r, tilt = la1, lo1, r1, cur.tilt
+            e = r1 + cur.h * (1 - TOUR_PUSH * w)
+            self.alpha = _smooth((u - self.fly) / 1.5) * _smooth((self.fly + TOUR_DWELL - u) / 1.2)
+        d = surface_point(lat, lon)
+        south = d[1] * d - np.array([0.0, 1.0, 0.0])
+        n = np.linalg.norm(south)
+        south = south / n if n > 1e-6 else np.array([0.0, 0.0, 1.0])
+        eye = (d * math.cos(tilt) + south * math.sin(tilt)) * e
+        return eye, d * r
+
+
+# ---------------------------------------------------------------------------
 # Rendu
 # ---------------------------------------------------------------------------
 class Scene:
@@ -578,6 +790,9 @@ class Scene:
         self.quake_corners = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], dtype="f4"))
         self.quakes, self.quake_vao, self.quake_ref = [], None, 0.0
         self.quake_labels = []
+        self.p_plane = ctx.program(vertex_shader=PLANE_VS, fragment_shader=PLANE_FS)
+        self.plane_vaos, self.plane_count, self.plane_ref = None, 0, 0.0
+        self.plane_cpu, self.icao = None, None
 
         data, idx = sphere(1.0, 160, 80)
         self.earth = ctx.vertex_array(self.p_earth, [(ctx.buffer(data), "3f 2f", "in_pos", "in_uv")],
@@ -603,6 +818,14 @@ class Scene:
         self.hud_tex = None
         self.hud_size = (0, 0)
         self.labels = {}
+
+        self.tour = None
+        if self.view == "hero" and not args.no_tour:
+            try:
+                self.tour = CapitalTour(args.capital, self._vehicle)
+            except (OSError, ValueError) as exc:
+                print(f"visite des capitales désactivée : {exc}", flush=True)
+        self.caption, self.caption_cc, self.marker = None, None, None
 
     # --- ressources ------------------------------------------------------
     def _texture(self, name):
@@ -686,6 +909,38 @@ class Scene:
             ])
         return self.sat_vaos[key]
 
+    def set_planes(self, planes, ids=None):
+        """Prépare deux tampons : les points (avions) et les segments (traînées)."""
+        self.plane_cpu = None
+        if self.plane_vaos:
+            for vao, buf in self.plane_vaos:
+                vao.release()
+                buf.release()
+            self.plane_vaos = None
+        self.plane_count = len(planes)
+        self.hud_next = 0.0
+        if not len(planes):
+            return
+        lat, lon = np.radians(planes[:, 0]), np.radians(planes[:, 1])
+        trk = np.radians(planes[:, 3])
+        cl, sl, co, so = np.cos(lat), np.sin(lat), np.cos(lon), np.sin(lon)
+        p = np.stack([cl * co, sl, -cl * so], 1)
+        north = np.stack([-sl * co, cl, sl * so], 1)
+        east = np.stack([-so, np.zeros_like(so), -co], 1)
+        u = north * np.cos(trk)[:, None] + east * np.sin(trk)[:, None]
+        self.plane_cpu = (p, u, planes, ids)          # pour la visite : suivre un avion
+        self.plane_ref = float(planes[:, 5].max())
+        base = np.concatenate([p, u, planes[:, 2:3], planes[:, 4:5], planes[:, 5:6] - self.plane_ref], 1)
+        fmt = ("3f 3f 1f 1f 1f 1f", "in_p", "in_u", "in_alt", "in_speed", "in_t0", "in_k")
+        heads = np.concatenate([base, np.zeros((len(base), 1))], 1).astype("f4")
+        trails = np.empty((len(base) * 2, base.shape[1] + 1), dtype="f4")
+        trails[0::2, :-1], trails[0::2, -1] = base, 0.0
+        trails[1::2, :-1], trails[1::2, -1] = base, 1.0
+        self.plane_vaos = []
+        for data in (heads, trails):
+            buf = self.ctx.buffer(data.tobytes())
+            self.plane_vaos.append((self.ctx.vertex_array(self.p_plane, [(buf, *fmt)]), buf))
+
     def set_quakes(self, quakes):
         self.quakes = quakes
         if self.quake_vao:
@@ -726,6 +981,81 @@ class Scene:
             (self.ctx.buffer(np.array(rows, dtype="f4")), "3f 3f 3f 1f 1f 1f /i",
              "in_c", "in_e1", "in_e2", "in_r", "in_t0", "in_seed"),
         ])
+
+    # --- visite : avions et satellites ----------------------------------
+    def _vehicle(self, now, kind=None):
+        """Étape « véhicule » de la visite : un avion ou un satellite au hasard, ou None."""
+        kinds = [k for k, ok in (("avion", self.plane_cpu is not None), ("satellite", self.catalog))
+                 if ok and kind in (None, k)]
+        random.shuffle(kinds)
+        for k in kinds:                      # sans avion récent (source en panne), un satellite
+            stop = self._plane_stop(now) if k == "avion" else self._sat_stop(now)
+            if stop:
+                return stop
+        return None
+
+    def _plane_country(self, hexa):
+        if self.icao is None:
+            try:
+                self.icao = json.loads(ICAO_FILE.read_text())
+            except (OSError, ValueError):
+                self.icao = []
+        try:
+            a = int(hexa, 16)
+        except ValueError:
+            return None
+        return next((cc for lo, hi, cc in self.icao if lo <= a <= hi), None)
+
+    def _plane_stop(self, now):
+        p, u, rows, ids = self.plane_cpu
+        age = now - rows[:, 5]
+        ok = np.flatnonzero((age < 900) & (rows[:, 4] > 80) & (rows[:, 2] > 3000)
+                            & np.array([bool(i[1]) for i in ids]))
+        if not len(ok):
+            return None
+        i = int(random.choice(ok))
+        p0, u0 = p[i].copy(), u[i].copy()
+        _lat, _lon, alt, track, speed, t0 = rows[i]
+        hexa, callsign, actype = (list(ids[i]) + ["", "", ""])[:3]
+
+        def pos(now, rot, p0=p0, u0=u0, alt=alt, speed=speed, t0=t0):
+            th = speed * (now - t0) / 6371000.0
+            return rot @ ((p0 * math.cos(th) + u0 * math.sin(th)) * (1.003 + alt / 6371000.0))
+
+        cc = self._plane_country(hexa) if hexa else None
+        sub = ["AVION"] + ([self.tour.country[cc].upper()] if cc in self.tour.country else []) \
+            + ([actype] if actype else [])
+        detail = f"altitude {alt:,.0f} m · {speed * 3.6:,.0f} km/h · cap {track:.0f}°".replace(",", " ")
+        return Stop(f"avion {hexa}", pos, callsign or hexa.upper(), " · ".join(sub), detail,
+                    flag=cc, h=1.1)
+
+    def _sat_stop(self, now):
+        c = self.catalog
+        for _ in range(20):
+            cat = random.choices(list(SAT_PICK), weights=list(SAT_PICK.values()))[0]
+            pool = [i for i, k in enumerate(c.cats) if k == cat] if c.counts.get(cat) else []
+            if not pool:
+                continue
+            i = random.choice(pool)
+            st = Catalog.state(c.sats[i], now)
+            if st is None:
+                continue
+            p, v = st
+            r = float(np.linalg.norm(p))
+            sat = c.sats[i]
+
+            def pos(now, rot, sat=sat, last=[p]):
+                s = Catalog.state(sat, now)
+                if s is not None:
+                    last[0] = s[0]
+                return last[0]
+
+            low = r < 1.6                    # orbite basse : caméra plus proche, la Terre en fond
+            detail = f"altitude {(r - 1) * R_EARTH:,.0f} km · {v:.2f} km/s · NORAD {c.norads[i]}"
+            return Stop(f"sat {c.norads[i]}", pos, c.names[i] or f"NORAD {c.norads[i]}",
+                        "SATELLITE · " + SAT_KIND[cat].upper(), detail.replace(",", " ").replace(".", ","),
+                        dot=tuple(c.colors[i]), h=0.85 if low else 0.35 * r)
+        return None
 
     # --- images clés SGP4 ------------------------------------------------
     def update_frames(self, now):
@@ -770,6 +1100,11 @@ class Scene:
             a = 43 * DEG
             fwd = -radial * math.cos(a) + tangent * math.sin(a)
             view = look_at(eye, eye + fwd, radial)
+        elif self.tour:
+            fov = 30
+            eye, target = self.tour.camera(time.monotonic(), now, rot_y(gmst(now))[:3, :3].astype("f8"))
+            view = look_at(eye, target, np.array([0, 1, 0.0]))
+            offset = 0.28
         else:
             fov = 30
             az = sun_az + 1.05 + 0.35 * math.sin(now / 900)
@@ -811,6 +1146,8 @@ class Scene:
                  for k in ("starlink", "leo", "meo", "geo", "heo") if c.counts.get(k)]
         if self.quakes:
             items.append((QUAKE_COLOR, f"séismes 7 j {len(self.quakes)}"))
+        if self.plane_count:
+            items.append((PLANE_COLOR, f"avions {self.plane_count:,}".replace(",", " ")))
         if self.tex_aurora and self.kp is not None:
             items.append((AURORA_COLOR, f"aurores Kp {self.kp:.1f}".replace(".", ",")))
         w2 = sum(int(small.getlength(t)) + 30 for _, t in items)
@@ -824,14 +1161,89 @@ class Scene:
             dr.ellipse((x, 30, x + 6, 36), fill=(*to_srgb(rgb), 255))
             dr.text((x + 12, 24), text, font=small, fill=(220, 230, 255, 140))
             x += 16 + int(small.getlength(text))
+        # ombre douce : la légende reste lisible quand la Terre passe dessous (visite des capitales)
+        shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        shadow.putalpha(img.getchannel("A").point(lambda v: min(255, v * 2)))
+        ImageDraw.Draw(shadow).rounded_rectangle((6, 4, W - 3, 42), radius=10, fill=(0, 0, 0, 80))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(4))
+        img = Image.alpha_composite(shadow, img)
         if self.hud_tex:
             self.hud_tex[0].release()
         self.hud_tex = self._upload_rgba(img)
 
-    def _draw_quad(self, tex_size, x_px, y_px):
+    def _caption(self, stop):
+        """Drapeau (ou pastille), titre, sous-titre et détail, avec une ombre douce pour rester lisible de jour."""
+        k = self.h / 1080
+        f_cap = ImageFont.truetype(FONT_REG, round(32 * k))
+        f_cty = ImageFont.truetype(FONT, round(18 * k))
+        f_pos = ImageFont.truetype(FONT, round(13 * k))
+        flag_h = round(34 * k)
+        flag = Image.new("RGBA", (0, flag_h))
+        if stop.flag:
+            try:
+                flag = Image.open(FLAGS / f"{stop.flag}.png").convert("RGBA")
+                flag = flag.resize((max(1, round(flag.width * flag_h / flag.height)), flag_h), Image.LANCZOS)
+            except OSError:
+                pass
+        elif stop.dot:                       # satellite : pastille de la couleur de sa catégorie
+            n = flag_h * 4
+            big = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+            rgb = to_srgb(stop.dot)
+            ImageDraw.Draw(big).ellipse((n * 0.3, n * 0.3, n * 0.7, n * 0.7), fill=(*rgb, 255))
+            glow = big.filter(ImageFilter.GaussianBlur(n * 0.08))
+            flag = Image.alpha_composite(glow, big).resize((flag_h, flag_h), Image.LANCZOS)
+        lines = [(stop.title, f_cap, (245, 248, 255, 245)),
+                 (stop.subtitle, f_cty, (205, 220, 245, 215)),
+                 (stop.detail, f_pos, (190, 205, 235, 150))]
+        gap, pad = round(16 * k), round(14 * k)
+        tx = (flag.width + gap) if flag.width else 0
+        heights = [round(40 * k), round(26 * k), round(18 * k)]
+        W = pad * 2 + tx + max(int(f.getlength(t)) + (len(t) * 2 if f is f_cty else 0) for t, f, _ in lines) + 4
+        H = pad * 2 + max(flag_h, sum(heights))
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        dr, ds = ImageDraw.Draw(img), ImageDraw.Draw(shadow)
+        y0 = pad + (H - 2 * pad - sum(heights)) // 2
+        if flag.width:
+            fy = pad + (H - 2 * pad - flag_h) // 2
+            img.paste(flag, (pad, fy), flag)
+            if stop.flag:                    # drapeau : liseré clair et ombre ; la pastille n'en a pas
+                ds.rectangle((pad - 2, fy - 2, pad + flag.width + 2, fy + flag_h + 2), fill=(0, 0, 0, 200))
+                dr.rectangle((pad - 1, fy - 1, pad + flag.width, fy + flag_h), outline=(255, 255, 255, 70))
+        y = y0
+        for (text, font, color), h in zip(lines, heights):
+            x = pad + tx
+            spacing = 2 if font is f_cty else 0
+            for ch in text:
+                ds.text((x, y), ch, font=font, fill=(0, 0, 0, 230))
+                dr.text((x, y), ch, font=font, fill=color)
+                x += font.getlength(ch) + spacing
+            y += h
+        # voile sombre aux bords fondus : lisible même au-dessus des nuages en plein jour
+        veil = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(veil).rounded_rectangle((pad // 2, pad // 2, W - pad // 2, H - pad // 2),
+                                               radius=pad, fill=(0, 0, 0, 105))
+        shadow = Image.alpha_composite(veil, shadow).filter(ImageFilter.GaussianBlur(round(6 * k)))
+        return self._upload_rgba(Image.alpha_composite(shadow, img))
+
+    def _marker(self):
+        """Repère de la capitale : un anneau fin et un point, dessinés en 4× puis réduits."""
+        k = self.h / 1080
+        n = round(30 * k)
+        big = Image.new("RGBA", (n * 4, n * 4), (0, 0, 0, 0))
+        d = ImageDraw.Draw(big)
+        c, r = n * 2, n * 2 - 10
+        d.ellipse((c - r, c - r, c + r, c + r), outline=(0, 0, 0, 150), width=round(14 * k))  # liseré sombre
+        d.ellipse((c - r, c - r, c + r, c + r), outline=(255, 236, 200, 235), width=round(6 * k))
+        d.ellipse((c - 13 * k, c - 13 * k, c + 13 * k, c + 13 * k), fill=(0, 0, 0, 150))
+        d.ellipse((c - 9 * k, c - 9 * k, c + 9 * k, c + 9 * k), fill=(255, 245, 225, 255))
+        return self._upload_rgba(big.resize((n, n), Image.LANCZOS))
+
+    def _draw_quad(self, tex_size, x_px, y_px, alpha=1.0):
         """Dessine une texture à la position (x_px, y_px) = coin haut-gauche, en pixels."""
         tex, (tw, th) = tex_size
         tex.use(0)
+        self.p_quad["uAlpha"].value = alpha
         x = x_px / self.w * 2 - 1
         y = 1 - (y_px + th) / self.h * 2
         self.p_quad["uRect"] = (x, y, tw / self.w * 2, th / self.h * 2)
@@ -843,6 +1255,8 @@ class Scene:
         sun = sun_direction(now)
         proj, view, eye = self.camera(now, sun)
         P, V = gl(proj), gl(view)
+        # de près (visite des capitales), les points ne grossissent pas autant que la distance le voudrait
+        near_k = min(1.0, float(np.linalg.norm(eye)) / TOUR_FAR) ** 0.85 if self.tour else 1.0
         ctx.clear(0, 0, 0, 1, depth=1.0)
 
         # étoiles
@@ -913,6 +1327,23 @@ class Scene:
             pq["uNow"].value = now - self.quake_ref
             self.quake_vao.render(moderngl.TRIANGLE_STRIP, instances=len(self.quakes))
 
+        # avions (estime le long de leur cap entre deux instantanés)
+        if self.plane_vaos:
+            pp = self.p_plane
+            pp["uProj"].write(P)
+            pp["uView"].write(V)
+            pp["uModel"].write(gl(model))
+            pp["uNow"].value = now - self.plane_ref
+            pp["uScale"].value = self.h / 1080 * near_k
+            pp["uTrail"].value = PLANE_TRAIL
+            (heads, _), (trails, _) = self.plane_vaos
+            pp["uPoint"].value = 0.0
+            pp["uColor"].value = tuple(c * 0.22 for c in PLANE_COLOR)
+            trails.render(moderngl.LINES)
+            pp["uPoint"].value = 1.0
+            pp["uColor"].value = tuple(c * PLANE_GAIN for c in PLANE_COLOR)
+            heads.render(moderngl.POINTS)
+
         # satellites
         state = self.update_frames(now)
         station_pos = {}
@@ -922,7 +1353,7 @@ class Scene:
             ps["uProj"].write(P)
             ps["uView"].write(V)
             ps["uT"].value = u
-            ps["uScale"].value = self.h / 1080
+            ps["uScale"].value = self.h / 1080 * near_k
             ps["uSun"].value = tuple(sun)
             vao.render(moderngl.POINTS)
 
@@ -958,6 +1389,24 @@ class Scene:
                         sy = (1 - clip[1] / clip[3]) / 2 * self.h
                         lab = self.labels[name]
                         self._draw_quad(lab, sx + 8, sy - lab[1][1] / 2)
+            if self.tour and self.tour.alpha > 0.01:
+                stop = self.tour.cur
+                if self.caption_cc is not stop:
+                    if self.caption:
+                        self.caption[0].release()
+                    self.caption, self.caption_cc = self._caption(stop), stop
+                if self.marker is None:
+                    self.marker = self._marker()
+                p = self.tour.target
+                clip = proj @ view @ np.append(p, 1.0)
+                if clip[3] > 0:
+                    sx = (clip[0] / clip[3] + 1) / 2 * self.w
+                    sy = (1 - clip[1] / clip[3]) / 2 * self.h
+                    a = self.tour.alpha
+                    mw, mh = self.marker[1]
+                    self._draw_quad(self.marker, sx - mw / 2, sy - mh / 2, a)
+                    cw, ch = self.caption[1]
+                    self._draw_quad(self.caption, sx + mw * 0.6, sy - ch / 2, a)
             for lab, c, _t in self.quake_labels:
                 p = model[:3, :3] @ c
                 to_eye = eye - p
@@ -989,7 +1438,11 @@ def main():
     ap.add_argument("--speed", type=float, default=1.0, help="accélération du temps (tests)")
     ap.add_argument("--windowed", action="store_true")
     ap.add_argument("--screenshot", help="enregistre une image après quelques secondes puis quitte")
+    ap.add_argument("--shot-after", type=float, default=4.0, help="délai avant la capture (s)")
     ap.add_argument("--stats", action="store_true", help="affiche la cadence réelle toutes les 10 s")
+    ap.add_argument("--no-tour", action="store_true", help="vue principale : globe fixe, sans visite des capitales")
+    ap.add_argument("--capital", help="vue principale : première étape de la visite "
+                                      "(code pays, ex. fr, ou « avion », « satellite »)")
     args = ap.parse_args()
 
     win = make_window(args)
@@ -1008,12 +1461,13 @@ def main():
         (QUAKE_FILE, lambda: scene.set_quakes(load_quakes(QUAKE_FILE, time.time()))),
         (AURORA_PNG, lambda: scene.set_aurora(AURORA_PNG, AURORA_META)),
         (CLOUD_FILE, lambda: scene.set_clouds(CLOUD_FILE)),
+        (PLANE_FILE, lambda: scene.set_planes(*load_planes(PLANE_FILE))),
     ]
     next_tle_check = 0.0
     start_real = time.time()
     start_mono = time.monotonic()
     frame_dt = 1.0 / args.fps
-    shot_at = time.monotonic() + 4 if args.screenshot else None
+    shot_at = time.monotonic() + args.shot_after if args.screenshot else None
     stats_frames, stats_t, stats_busy = 0, time.monotonic(), 0.0
 
     while not glfw.window_should_close(win):
@@ -1066,7 +1520,8 @@ def main():
                 print(f"[{args.view}] {stats_frames / (t_frame - stats_t):.1f} img/s, "
                       f"{stats_busy / stats_frames * 1000:.1f} ms/img", flush=True)
                 stats_frames, stats_t, stats_busy = 0, t_frame, 0.0
-        delay = frame_dt - busy
+        fast = scene.tour is not None and scene.tour.flying
+        delay = (min(frame_dt, 1.0 / TOUR_FPS) if fast else frame_dt) - busy
         if delay > 0:
             time.sleep(delay)
     glfw.terminate()

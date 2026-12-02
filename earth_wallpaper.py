@@ -6,13 +6,15 @@ les relance s'ils s'arrêtent, suit les branchements d'écrans, met
 l'animation en pause quand la session est verrouillée et rafraîchit les
 orbites (TLE CelesTrak) au plus toutes les 12 h, ainsi que les séismes
 de la semaine (USGS, repli EMSC) et les aurores (NOAA) toutes les 10 min,
-ainsi que la carte réelle des nuages toutes les heures.
+la carte réelle des nuages toutes les heures et les avions en vol toutes les
+15 min (OpenSky, repli adsb.lol puis adsb.fi).
 
 Usage :
     earth_wallpaper.py            démarre (une seule instance à la fois)
     earth_wallpaper.py --stop     arrête l'instance en cours
     earth_wallpaper.py --fps 30   change le nombre d'images par seconde (défaut 10)
     earth_wallpaper.py --gpu nvidia   rendu sur la carte NVIDIA (PRIME offload)
+    earth_wallpaper.py --no-tour      écran principal sans la visite des capitales
 """
 
 import argparse
@@ -20,6 +22,7 @@ import fcntl
 import gzip
 import json
 import logging
+import math
 import os
 import signal
 import subprocess
@@ -313,6 +316,129 @@ def live_loop() -> None:
 
 
 # --------------------------------------------------------------------------
+# Avions (OpenSky, repli adsb.lol puis adsb.fi par zones)
+# --------------------------------------------------------------------------
+PLANE_FILE = DATA / "planes.json"
+PLANE_PERIOD = 900            # sans compte, OpenSky accorde ~100 requêtes mondiales par jour
+OPENSKY = "https://opensky-network.org/api/states/all"
+# Secours : ces API ne répondent que dans un rayon de 250 milles nautiques (463 km)
+# autour d'un point, à raison d'une requête par seconde. On ne couvre donc que
+# les régions où le trafic et les récepteurs sont denses.
+ZONE_APIS = [
+    ("adsb.lol", "https://api.adsb.lol/v2/point/{lat}/{lon}/250"),
+    ("adsb.fi", "https://opendata.adsb.fi/api/v2/lat/{lat}/lon/{lon}/dist/250"),
+]
+ZONE_REGIONS = [(36.0, 66.0, -12.0, 36.0),      # Europe : lat min, lat max, lon min, lon max
+                (25.0, 50.0, -125.0, -66.0)]    # Amérique du Nord
+ZONE_SPACING_KM = 720
+FEET, KNOT = 0.3048, 0.514444
+
+_opensky_blocked_until = 0.0
+
+
+def plane_zones() -> list:
+    zones = []
+    for lat0, lat1, lon0, lon1 in ZONE_REGIONS:
+        lat = lat0
+        while lat <= lat1 + 1e-6:
+            step = ZONE_SPACING_KM / (111.2 * max(math.cos(math.radians(lat)), 0.2))
+            n = max(1, round((lon1 - lon0) / step))
+            for i in range(n + 1):
+                zones.append((round(lat, 2), round(lon0 + (lon1 - lon0) * i / n, 2)))
+            lat += ZONE_SPACING_KM / 111.2
+    return zones
+
+
+def _opensky() -> list:
+    global _opensky_blocked_until
+    if time.time() < _opensky_blocked_until:
+        raise RuntimeError("quota OpenSky épuisé, nouvel essai plus tard")
+    req = urllib.request.Request(OPENSKY, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            d = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            wait = float(exc.headers.get("X-Rate-Limit-Retry-After-Seconds") or 3600)
+            _opensky_blocked_until = time.time() + wait
+        raise
+    out, now = [], d.get("time") or time.time()
+    for st in d.get("states") or []:
+        lon, lat, alt, ground, speed, track = st[5], st[6], st[7] or st[13], st[8], st[9], st[10]
+        if ground or lat is None or lon is None:
+            continue
+        t = st[3] or st[4] or now
+        out.append([round(lat, 4), round(lon, 4), round(alt or 0), round(track or 0), round(speed or 0), int(t),
+                    st[0] or "", (st[1] or "").strip(), ""])
+    return out
+
+
+def _zones(url: str) -> list:
+    planes, failures, zones = {}, 0, plane_zones()
+    for lat, lon in zones:
+        try:
+            try:
+                d = _get_json(url.format(lat=lat, lon=lon))
+            except urllib.error.HTTPError as exc:
+                if exc.code != 429:             # trop de requêtes : on patiente puis on réessaie une fois
+                    raise
+                time.sleep(min(float(exc.headers.get("Retry-After") or 10), 60))
+                d = _get_json(url.format(lat=lat, lon=lon))
+        except Exception:  # noqa: BLE001
+            failures += 1
+            if failures > len(zones) // 3:
+                raise
+            continue
+        finally:
+            time.sleep(1.1)                     # 1 requête par seconde au maximum
+        now = d.get("now") or time.time()
+        if now > 1e11:                          # adsb.lol : millisecondes ; adsb.fi : secondes
+            now /= 1000
+        for a in d.get("ac") or d.get("aircraft") or []:
+            alt = a.get("alt_geom", a.get("alt_baro"))
+            if a.get("lat") is None or alt in (None, "ground") or a.get("alt_baro") == "ground":
+                continue
+            planes[a.get("hex")] = [round(a["lat"], 4), round(a["lon"], 4), round(alt * FEET),
+                                    round(a.get("track") or a.get("true_heading") or 0),
+                                    round((a.get("gs") or 0) * KNOT), int(now - (a.get("seen_pos") or 0)),
+                                    (a.get("hex") or "").lstrip("~"), (a.get("flight") or "").strip(), a.get("t") or ""]
+    return list(planes.values())
+
+
+def update_planes() -> None:
+    if PLANE_FILE.exists() and time.time() - PLANE_FILE.stat().st_mtime < PLANE_PERIOD - 30:
+        return                                  # relance du superviseur : on garde l'instantané récent
+    sources = [("OpenSky", _opensky)] + [(name, lambda u=url: _zones(u)) for name, url in ZONE_APIS]
+    for name, fetch in sources:
+        try:
+            planes = fetch()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("avions %s indisponibles : %s", name, exc)
+            continue
+        if not planes:
+            log.warning("avions %s : réponse vide", name)
+            continue
+        DATA.mkdir(parents=True, exist_ok=True)
+        # positions (nombres) d'un côté, identité (adresse OACI, indicatif, type) de l'autre
+        _write_atomic(PLANE_FILE, json.dumps({"source": name, "updated": time.time(),
+                                              "planes": [r[:6] for r in planes],
+                                              "ids": [r[6:] for r in planes]},
+                                             separators=(",", ":"), ensure_ascii=False))
+        log.info("avions mis à jour (%s) : %d en vol", name, len(planes))
+        return
+    log.warning("aucune source d'avions disponible : le dernier instantané est conservé")
+
+
+def plane_loop() -> None:
+    while True:
+        try:
+            update_planes()
+        except Exception:  # noqa: BLE001
+            log.exception("échec de la mise à jour des avions")
+        time.sleep(60)          # update_planes() ne télécharge que toutes les 15 min
+
+
+# --------------------------------------------------------------------------
 # Verrouillage de session (pause de l'animation)
 # --------------------------------------------------------------------------
 class ScreenSaver:
@@ -341,9 +467,10 @@ class ScreenSaver:
 # Supervision des moteurs de rendu
 # --------------------------------------------------------------------------
 class Supervisor:
-    def __init__(self, fps: float, gpu: str, stats: bool = False):
+    def __init__(self, fps: float, gpu: str, stats: bool = False, tour: bool = True):
         self.fps = fps
         self.stats = stats
+        self.tour = tour
         self.env = {**os.environ, **gpu_env(gpu)}
         self.children = {}        # index -> (Popen, spec, prochain relancement autorisé)
         self.layout = []
@@ -372,6 +499,8 @@ class Supervisor:
                "--width", str(spec["w"]), "--height", str(spec["h"]), "--fps", str(self.fps)]
         if self.stats:
             cmd.append("--stats")
+        if spec["view"] == "hero" and not self.tour:
+            cmd.append("--no-tour")
         log.info("écran %s %dx%d+%d+%d -> vue %s", spec["name"], spec["w"], spec["h"],
                  spec["x"], spec["y"], spec["view"])
         return subprocess.Popen(cmd, env=self.env)
@@ -460,6 +589,8 @@ def main():
                         help="carte graphique utilisée pour le rendu (défaut intel)")
     parser.add_argument("--stats", action="store_true",
                         help="les moteurs affichent leur cadence réelle toutes les 10 s")
+    parser.add_argument("--no-tour", action="store_true",
+                        help="écran principal : globe entier, sans la visite des capitales")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -472,10 +603,11 @@ def main():
         update_tle()  # premier lancement : on attend les données
     threading.Thread(target=tle_loop, daemon=True).start()
     threading.Thread(target=live_loop, daemon=True).start()
+    threading.Thread(target=plane_loop, daemon=True).start()
 
     if not glfw.init():
         sys.exit("impossible d'initialiser glfw (pas de serveur X ?)")
-    sup = Supervisor(args.fps, args.gpu, args.stats)
+    sup = Supervisor(args.fps, args.gpu, args.stats, tour=not args.no_tour)
     log.info("rendu à %g img/s sur la carte %s", args.fps, args.gpu)
 
     def _quit(*_):
