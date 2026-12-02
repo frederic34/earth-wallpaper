@@ -60,7 +60,8 @@ PLANE_GAIN = 0.55               # trafic dense (Europe) : éviter une tache blan
 PLANE_TRAIL = 600.0             # traînée : les 10 dernières minutes de vol
 PLANE_MAX_AGE = 3600.0          # sans nouvelles données, un avion s'efface au bout d'une heure
 # Deux couches d'aurore : verte (oxygène, ~110 km) puis rouge plus haut (~250 km)
-AURORA_LAYERS = ((1.017, (0.25, 1.0, 0.50), 0.8), (1.038, (1.0, 0.22, 0.42), 0.25))
+AURORA_TOP, AURORA_BOTTOM = 1.0 + 330 / 6371, 1.0 + 88 / 6371   # tranche où brillent les aurores
+AURORA_GAIN = 0.009             # émission par km de trajet (avant saturation douce)
 QUAKE_WINDOW = 7 * 86400        # séismes affichés : la dernière semaine
 QUAKE_LABEL_MAG = 5.5           # nom affiché (vue principale) au-delà, pendant 48 h
 TOUR_DWELL = 24.0               # visite des capitales : secondes passées sur chacune
@@ -306,24 +307,36 @@ void main() { fragColor = vec4(vColor, 1.0); }
 
 AURORA_VS = """
 #version 330
-uniform mat4 uProj, uView, uModel; uniform float uR;
+uniform mat4 uProj, uView, uModel; uniform float uTop;
 in vec3 in_pos;
-out vec3 vLocal; out vec3 vW;
+out vec3 vW;
 void main() {
-    vLocal = in_pos;
-    vec4 wp = uModel * vec4(in_pos * uR, 1.0);
+    vec4 wp = uModel * vec4(in_pos * uTop, 1.0);
     vW = wp.xyz;
     gl_Position = uProj * uView * wp;
 }
 """
 
+# Aurores en volume : pour chaque pixel, on parcourt le rayon de vue dans la tranche
+# d'atmosphère où elles brillent (uBottom..uTop) et on cumule l'émission.
+#  - enveloppe : probabilité OVATION (carte 360×181) ;
+#  - rideaux : arcs fins allongés le long de l'ovale (latitude ondulée), parcourus de
+#    rayons verticaux qui dérivent : vus d'en haut, des lignes ; vus de biais, des draperies ;
+#  - hauteur : bord inférieur net vers 100 km, vert (557,7 nm) jusqu'à ~200 km,
+#    rouge diffus (630 nm) au-dessus, frange rose à la base des rideaux.
 AURORA_FS = """
 #version 330
 uniform sampler2D auroraMap;
-uniform vec3 uSun, uCam, uColor; uniform float uTime, uGain;
-in vec3 vLocal; in vec3 vW;
+uniform mat4 uModel;
+uniform vec3 uSun, uCam;
+uniform float uTime, uGain, uTop, uBottom;
+in vec3 vW;
 out vec4 fragColor;
 const float PI = 3.14159265;
+const float RE = 6371.0;
+const vec3 GREEN = vec3(0.22, 1.0, 0.45);
+const vec3 RED = vec3(1.0, 0.16, 0.30);
+const vec3 PINK = vec3(0.95, 0.28, 0.75);
 float hash(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
 // bruit 1D périodique (période p, entière) : pas de couture à ±180°
 float noise(float x, float p) {
@@ -331,26 +344,73 @@ float noise(float x, float p) {
     f = f * f * (3.0 - 2.0 * f);
     return mix(hash(mod(i, p)), hash(mod(i + 1.0, p)), f);
 }
-void main() {
-    vec3 q = normalize(vLocal);
+vec2 mapUv(vec3 q) {
     float lat = asin(clamp(q.y, -1.0, 1.0));
-    float lon = atan(-q.z, q.x);                       // est positif, 0 à Greenwich
-    vec2 uv = vec2(fract(lon / (2.0 * PI) + 0.5 / 360.0), (degrees(lat) + 90.5) / 181.0);
-    float prob = texture(auroraMap, uv).r * 100.0;     // probabilité OVATION, %
-    float a = smoothstep(1.5, 20.0, prob) * (0.8 + prob / 40.0);
-    if (a < 0.002) discard;
-    vec3 n = normalize(vW);
-    vec3 v = normalize(uCam - vW);
-    float mu = dot(n, uSun);
-    float night = mix(0.10, 1.0, smoothstep(0.15, -0.12, mu));
-    float limb = 1.0 / max(abs(dot(n, v)), 0.2);       // couche vue en biais : plus dense
-    // rideaux : rayons fins irréguliers qui dérivent, sur de grandes ondulations
-    float d = degrees(lon) + 180.0;                    // 0..360
-    float band = 0.35 + 0.65 * noise(d * 0.1 + uTime * 0.004, 36.0);
-    float rays = 0.6 * pow(noise(d * 1.5 + uTime * 0.12, 540.0), 2.0)
-               + 0.4 * pow(noise(d * 4.0 - uTime * 0.31, 1440.0), 3.0);
-    float sh = band * (0.30 + 1.4 * rays);
-    fragColor = vec4(uColor * a * night * limb * sh * uGain, 1.0);
+    float lon = atan(-q.z, q.x);
+    return vec2(fract(lon / (2.0 * PI) + 0.5 / 360.0), (degrees(lat) + 90.5) / 181.0);
+}
+void main() {
+    mat3 toLocal = transpose(mat3(uModel));
+    vec3 d = normalize(vW - uCam);
+    // segment du rayon dans la tranche : de l'entrée (vW) à la sortie, ou au plancher
+    float b = dot(vW, d);
+    float tEnd = -2.0 * b;
+    float disc = b * b - (dot(vW, vW) - uBottom * uBottom);
+    if (disc > 0.0) {
+        float tIn = -b - sqrt(disc);
+        if (tIn > 0.0) tEnd = min(tEnd, tIn);
+    }
+    if (tEnd <= 0.0) discard;
+    // sortie rapide loin de l'ovale (niveau de mipmap flou = voisinage)
+    vec3 pm = vW + d * tEnd * 0.5, pe = vW + d * tEnd;
+    float env = textureLod(auroraMap, mapUv(toLocal * normalize(vW)), 3.0).r
+              + textureLod(auroraMap, mapUv(toLocal * normalize(pm)), 3.0).r
+              + textureLod(auroraMap, mapUv(toLocal * normalize(pe)), 3.0).r;
+    if (env < 0.006) discard;
+
+    int n = int(clamp(tEnd / 0.0025, 8.0, 64.0));
+    float dt = tEnd / float(n);
+    float jit = hash(dot(gl_FragCoord.xy, vec2(1.0, 57.0)));
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < n; i++) {
+        vec3 pw = vW + d * (dt * (float(i) + jit));
+        float r = length(pw);
+        float h = (r - 1.0) * RE;                       // altitude, km
+        vec3 q = toLocal * (pw / r);
+        float latd = degrees(asin(clamp(q.y, -1.0, 1.0)));
+        float lon = atan(-q.z, q.x);
+        float prob = textureLod(auroraMap, vec2(fract(lon / (2.0 * PI) + 0.5 / 360.0), (latd + 90.5) / 181.0), 0.0).r * 100.0;
+        float a = smoothstep(1.5, 20.0, prob) * (0.6 + prob / 40.0);
+        if (a < 0.001) continue;
+        float L = degrees(lon) + 180.0;                 // 0..360
+        // arcs : rideaux minces le long de l'ovale, ondulés, qui se déplacent lentement
+        float warp = 0.7 * noise(L * 0.05 + uTime * 0.0021, 18.0)
+                   + 0.25 * noise(L * 0.15 - uTime * 0.0043, 54.0);
+        float s1 = abs(latd) * 0.3 + warp;
+        float s2 = abs(latd) * 0.55 - 0.7 * warp + 0.37;
+        // chaque arc a sa propre intensité, qui varie le long de l'ovale : des rideaux qui
+        // s'allument et s'éteignent par endroits plutôt que des anneaux réguliers
+        float k1 = floor(s1), k2 = floor(s2);
+        float b1 = smoothstep(0.25, 0.75, noise(L * 0.05 + 13.0 * hash(k1) + uTime * 0.004, 18.0));
+        float b2 = smoothstep(0.45, 0.9, noise(L * 0.05 + 7.0 * hash(k2 + 31.0) - uTime * 0.006, 18.0));
+        float arc = max(b1 * exp(-pow((fract(s1) - 0.5) / 0.06, 2.0)),
+                        0.6 * b2 * exp(-pow((fract(s2) - 0.5) / 0.07, 2.0)));
+        // rayons verticaux : scintillent et glissent le long des rideaux
+        float rays = 0.35 + 0.9 * pow(noise(L * 1.5 + uTime * 0.11, 540.0), 2.0)
+                   + 0.7 * pow(noise(L * 4.0 - uTime * 0.29, 1440.0), 3.0);
+        float curtain = 0.15 + 1.7 * arc * rays;
+        // profil vertical
+        float h0 = 97.0 + 12.0 * noise(L * 0.15 + uTime * 0.008, 54.0);
+        float green = smoothstep(h0 - 3.0, h0 + 5.0, h) * exp(-max(h - h0 - 5.0, 0.0) / 34.0);
+        float red = smoothstep(160.0, 230.0, h) * exp(-max(h - 230.0, 0.0) / 55.0);
+        float fringe = exp(-pow((h - h0) / 3.5, 2.0));
+        float night = mix(0.06, 1.0, smoothstep(0.15, -0.12, dot(pw / r, uSun)));
+        acc += night * a * (GREEN * green * curtain
+                            + RED * red * (0.3 + 0.7 * arc) * 0.13 * smoothstep(5.0, 40.0, prob)
+                            + PINK * fringe * arc * rays * 0.25 * smoothstep(30.0, 70.0, prob));
+    }
+    acc *= dt * RE * uGain;                             // émission intégrée sur la longueur (km)
+    fragColor = vec4(1.0 - exp(-acc), 1.0);             // saturation douce
 }
 """
 
@@ -783,9 +843,13 @@ class Scene:
         self.p_quake = ctx.program(vertex_shader=QUAKE_VS, fragment_shader=QUAKE_FS)
         self.p_aurora = ctx.program(vertex_shader=AURORA_VS, fragment_shader=AURORA_FS)
         data, idx = sphere(1.0, 192, 96)
-        self.aurora = ctx.vertex_array(self.p_aurora, [(ctx.buffer(data), "3f 2x4", "in_pos")], ctx.buffer(idx))
+        tri = idx.reshape(-1, 3)
+        tri = tri[(np.abs(data[tri, 1]) > 0.5).any(1)]       # calottes au-delà de 30° de latitude
+        self.aurora = ctx.vertex_array(self.p_aurora, [(ctx.buffer(data), "3f 2x4", "in_pos")],
+                                       ctx.buffer(np.ascontiguousarray(tri.reshape(-1))))
         self.p_aurora["auroraMap"] = 4
         self.tex_aurora, self.kp = None, None
+        self.aur_fbo, self.aur_tex = None, None
         self.tex_clouds = None
         self.p_earth["cloudMap"] = 3
         self.quake_corners = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], dtype="f4"))
@@ -851,7 +915,8 @@ class Scene:
         img = Image.open(png).convert("L")          # ligne 0 = latitude -90
         tex = self.ctx.texture(img.size, 1, img.tobytes())
         tex.repeat_y = False
-        tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        tex.build_mipmaps()                            # niveaux flous : test « ovale à proximité »
+        tex.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
         if self.tex_aurora:
             self.tex_aurora.release()
         self.tex_aurora = tex
@@ -1305,9 +1370,21 @@ class Scene:
         pa["uCam"].value = tuple(eye)
         self.atmo.render()
 
-        # aurores (couches au-dessus des pôles, tournent avec la Terre)
+        # aurores (volume au-dessus des pôles, tourne avec la Terre), calculées à demi-résolution
+        # dans une image à part puis ajoutées à l'écran : le volume coûte cher, sa lueur est douce
         model = rot_y(gmst(now))
         if self.tex_aurora:
+            aw, ah = max(1, self.w // 2), max(1, self.h // 2)
+            if self.aur_fbo is None or self.aur_fbo.size != (aw, ah):
+                if self.aur_fbo:
+                    self.aur_fbo.release()
+                    self.aur_tex.release()
+                self.aur_tex = ctx.texture((aw, ah), 4)
+                self.aur_tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+                self.aur_fbo = ctx.framebuffer(color_attachments=[self.aur_tex])
+            self.aur_fbo.use()
+            self.aur_fbo.clear(0, 0, 0, 0)
+            ctx.disable(moderngl.DEPTH_TEST)     # la Terre est prise en compte dans le calcul du rayon
             ctx.cull_face = "back"
             pr = self.p_aurora
             pr["uProj"].write(P)
@@ -1316,12 +1393,19 @@ class Scene:
             pr["uSun"].value = tuple(sun)
             pr["uCam"].value = tuple(eye)
             pr["uTime"].value = now % 86400.0
+            pr["uTop"].value = AURORA_TOP
+            pr["uBottom"].value = AURORA_BOTTOM
+            pr["uGain"].value = AURORA_GAIN
             self.tex_aurora.use(4)
-            for radius, color, gain in AURORA_LAYERS:
-                pr["uR"].value = radius
-                pr["uColor"].value = color
-                pr["uGain"].value = gain
-                self.aurora.render()
+            self.aurora.render()
+            ctx.screen.use()
+            ctx.viewport = (0, 0, self.w, self.h)
+            ctx.disable(moderngl.CULL_FACE)
+            self.aur_tex.use(0)
+            self.p_quad["uRect"] = (-1.0, 1.0, 2.0, -2.0)   # image OpenGL : pas de retournement
+            self.p_quad["uAlpha"].value = 1.0
+            self.quad.render(moderngl.TRIANGLE_STRIP)
+            ctx.enable(moderngl.DEPTH_TEST)
         ctx.disable(moderngl.CULL_FACE)
 
         # séismes (posés sur la surface, tournent avec la Terre)

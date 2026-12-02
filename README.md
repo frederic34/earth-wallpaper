@@ -19,10 +19,13 @@ actifs, à leur position réelle, calculée en continu.
   point pâlit jusqu'à disparaître au bout d'une semaine. Sur l'écran principal, les
   séismes de magnitude 5,5 ou plus des dernières 48 h sont nommés (un par zone).
 - **Aurores** : prévision OVATION de la NOAA (probabilité d'aurore sur tout le globe,
-  à 30–90 min), rafraîchie toutes les 10 min. Deux couches lumineuses au-dessus des
-  ovales polaires, verte vers 110 km et rouge plus haut, avec des rideaux qui
-  ondulent ; elles brillent côté nuit et presque pas côté jour. La légende donne
-  l'indice Kp.
+  à 30–90 min), rafraîchie toutes les 10 min. Elles sont calculées en volume, entre
+  90 et 330 km d'altitude : des rideaux fins allongés le long de l'ovale, qui
+  s'allument et s'éteignent par endroits, parcourus de rayons verticaux. Le bord
+  inférieur est net vers 100 km, le vert domine jusqu'à 200 km, avec un rouge diffus
+  au-dessus et une frange rose à la base pendant les fortes activités. Vues d'en
+  haut, ce sont des arcs ; vues de biais, des draperies. Elles brillent côté nuit
+  et presque pas côté jour. La légende donne l'indice Kp.
 - **Nuages réels** : carte mondiale du jour, assemblée à partir des satellites
   géostationnaires (projet *live-cloud-maps*, mise à jour toutes les 3 h environ),
   vérifiée toutes les heures. Sans réseau, la texture de nuages fixe reprend le relais.
