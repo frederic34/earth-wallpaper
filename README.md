@@ -41,8 +41,8 @@ actifs, à leur position réelle, calculée en continu.
   4. si tout est indisponible, le dernier instantané est conservé : les avions
      continuent sur leur lancée puis s'effacent au bout d'une heure.
 - **Visite des capitales** (écran principal) : la caméra vole d'une capitale à
-  l'autre, dans un ordre aléatoire qui passe par les 195 pays (membres de l'ONU,
-  Vatican et Palestine) avant de recommencer. Elle reste 24 s au-dessus de chacune,
+  l'autre, dans un ordre aléatoire qui passe par 194 pays (membres de l'ONU,
+  Vatican et Palestine, sauf la Russie) avant de recommencer. Elle reste 24 s au-dessus de chacune,
   avec le drapeau, le nom de la capitale, le pays et les coordonnées, puis repart :
   4 à 8,5 s de trajet, en reculant jusqu'à voir la Terre entière quand le saut est
   long. Pendant les trajets, la cadence monte à 30 images/s pour rester fluide.
@@ -118,7 +118,7 @@ Pour désactiver le démarrage automatique, supprime
 | `data/aurora.png`, `data/aurora.json` | Grille OVATION 360×181 (probabilité 0–100 %) et indice Kp |
 | `data/clouds.jpg` | Carte des nuages 4096×2048 (`clouds.matteason.co.uk`) |
 | `data/planes.json` | Avions en vol : latitude, longitude, altitude, cap, vitesse, heure de la position ; adresse OACI, indicatif, type |
-| `assets/capitals.json`, `assets/flags/` | Les 195 capitales (nom français, pays, coordonnées) et les drapeaux, fournis avec le dépôt |
+| `assets/capitals.json`, `assets/flags/` | Les 195 pays (nom français, capitale, coordonnées) et leurs drapeaux, fournis avec le dépôt ; `"tour": false` exclut un pays de la visite (la Russie) |
 | `assets/icao_ranges.json` | Blocs d'adresses OACI par pays : le pays d'immatriculation d'un avion |
 | `tools/build_capitals.py` | Régénère ces trois fichiers (Wikidata, flagcdn.com, table OACI de tar1090) ; à relancer si une capitale change |
 | `data/active.tle` | Cache des orbites (CelesTrak `GROUP=active`), rafraîchi au plus toutes les 12 h |

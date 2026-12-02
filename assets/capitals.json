@@ -1040,7 +1040,8 @@
 "country": "Russie",
 "capital": "Moscou",
 "lat": 55.7506,
-"lon": 37.6175
+"lon": 37.6175,
+"tour": false
 },
 {
 "cc": "rw",

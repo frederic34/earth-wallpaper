@@ -669,10 +669,11 @@ class CapitalTour:
     """
 
     def __init__(self, start=None, vehicles=None):
-        self.caps = json.loads(CAPITALS_FILE.read_text(encoding="utf-8"))
+        countries = json.loads(CAPITALS_FILE.read_text(encoding="utf-8"))
+        self.country = {c["cc"]: c["country"] for c in countries}     # aussi pour les avions
+        self.caps = [c for c in countries if c.get("tour", True)]       # « tour »: false : hors visite
         for c in self.caps:
             c["p"] = surface_point(c["lat"], c["lon"])
-        self.country = {c["cc"]: c["country"] for c in self.caps}
         self.vehicles = vehicles               # vehicles(now, kind) -> Stop ou None
         self.first = start
         self.order = []

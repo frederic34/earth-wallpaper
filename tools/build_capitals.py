@@ -45,6 +45,8 @@ COUNTRY_NAME = {"CN": "Chine", "NL": "Pays-Bas", "PS": "Palestine", "FM": "Micro
 CAPITAL_NAME = {"NO": "Oslo", "UA": "Kyiv", "PY": "Asunción", "MD": "Chisinau", "TO": "Nuku'alofa",
                 "LK": "Sri Jayawardenepura Kotte", "GQ": "Malabo"}
 COORD = {"GQ": (3.7523, 8.7741)}
+# Pays gardés pour nommer l'immatriculation des avions, mais exclus de la visite des capitales
+NO_TOUR = {"RU"}
 # Absents de la requête (déclaration de capitale atypique sur Wikidata)
 EXTRA = [{"cc": "dk", "country": "Danemark", "capital": "Copenhague", "lat": 55.6761, "lon": 12.5683}]
 
@@ -84,6 +86,8 @@ def main():
             rows[iso] = cand
     for iso, (lat, lon) in COORD.items():
         rows[iso].update(lat=lat, lon=lon)
+    for iso in NO_TOUR:
+        rows[iso]["tour"] = False
     out = sorted(list(rows.values()) + EXTRA, key=lambda r: r["cc"])
     FLAGS.mkdir(parents=True, exist_ok=True)
     for r in out:
