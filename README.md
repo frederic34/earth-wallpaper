@@ -55,7 +55,9 @@ actifs, à leur position réelle, calculée en continu.
     elliptique, station spatiale), puis son altitude, sa vitesse et son numéro NORAD.
     La caméra l'accompagne sur son orbite, et la Terre défile en dessous.
 
-  ![Arrêt sur la Station spatiale internationale, avec sa trace dorée, au-dessus des nuages](docs/iss.jpg)
+  | Kyiv, de nuit, sous les aurores | La Station spatiale internationale |
+  |---|---|
+  | ![Arrêt sur Kyiv de nuit : drapeau ukrainien, lumières de l'Europe et aurores au nord](docs/kyiv.jpg) | ![Arrêt sur la Station spatiale internationale, avec sa trace dorée, au-dessus des nuages](docs/iss.jpg) |
 
 - **Une vue par écran** :
   - écran principal : `hero`, la visite des capitales (ou, avec `--no-tour`, la Terre

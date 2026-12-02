@@ -42,7 +42,7 @@ CHOICE = {"BO": "Sucre", "LK": "Sri Jayawardenapura", "PS": "Ramallah", "SZ": "M
 # Noms d'usage en français
 COUNTRY_NAME = {"CN": "Chine", "NL": "Pays-Bas", "PS": "Palestine", "FM": "Micronésie",
                 "CD": "RD Congo", "CG": "Congo"}
-CAPITAL_NAME = {"NO": "Oslo", "PY": "Asunción", "MD": "Chisinau", "TO": "Nuku'alofa",
+CAPITAL_NAME = {"NO": "Oslo", "UA": "Kyiv", "PY": "Asunción", "MD": "Chisinau", "TO": "Nuku'alofa",
                 "LK": "Sri Jayawardenepura Kotte", "GQ": "Malabo"}
 COORD = {"GQ": (3.7523, 8.7741)}
 # Absents de la requête (déclaration de capitale atypique sur Wikidata)
