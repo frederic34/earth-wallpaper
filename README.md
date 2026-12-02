@@ -54,6 +54,9 @@ actifs, à leur position réelle, calculée en continu.
   - un satellite : son nom, sa catégorie (Starlink, orbite basse, GNSS, géostationnaire,
     elliptique, station spatiale), puis son altitude, sa vitesse et son numéro NORAD.
     La caméra l'accompagne sur son orbite, et la Terre défile en dessous.
+
+  ![Arrêt sur la Station spatiale internationale, avec sa trace dorée, au-dessus des nuages](docs/iss.jpg)
+
 - **Une vue par écran** :
   - écran principal : `hero`, la visite des capitales (ou, avec `--no-tour`, la Terre
     entière décalée à droite), avec l'heure UTC et la légende ;
@@ -96,7 +99,7 @@ Pour tester une vue dans une fenêtre normale :
 .venv/bin/python renderer.py --windowed --speed 60     # temps accéléré ×60
 .venv/bin/python renderer.py --windowed --stats        # cadence réelle
 .venv/bin/python renderer.py --windowed --capital jp   # commencer la visite par Tokyo
-.venv/bin/python renderer.py --windowed --capital avion  # ou par un avion, ou « satellite »
+.venv/bin/python renderer.py --windowed --capital avion  # ou par un avion, « satellite », « iss »
 ```
 
 Pour désactiver le démarrage automatique, supprime

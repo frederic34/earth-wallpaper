@@ -690,7 +690,7 @@ class CapitalTour:
                     _coords(c["lat"], c["lon"]), flag=c["cc"])
 
     def _next(self, now, first=None):
-        if first in ("avion", "satellite") and self.vehicles:
+        if first in ("avion", "satellite", "iss", "tiangong") and self.vehicles:
             stop = self.vehicles(now, first)
             if stop:
                 return stop
@@ -985,6 +985,8 @@ class Scene:
     # --- visite : avions et satellites ----------------------------------
     def _vehicle(self, now, kind=None):
         """Étape « véhicule » de la visite : un avion ou un satellite au hasard, ou None."""
+        if kind in ("iss", "tiangong"):
+            return self._sat_stop(now, norad={"iss": 25544, "tiangong": 48274}[kind]) if self.catalog else None
         kinds = [k for k, ok in (("avion", self.plane_cpu is not None), ("satellite", self.catalog))
                  if ok and kind in (None, k)]
         random.shuffle(kinds)
@@ -1029,11 +1031,14 @@ class Scene:
         return Stop(f"avion {hexa}", pos, callsign or hexa.upper(), " · ".join(sub), detail,
                     flag=cc, h=1.1)
 
-    def _sat_stop(self, now):
+    def _sat_stop(self, now, norad=None):
         c = self.catalog
         for _ in range(20):
             cat = random.choices(list(SAT_PICK), weights=list(SAT_PICK.values()))[0]
             pool = [i for i, k in enumerate(c.cats) if k == cat] if c.counts.get(cat) else []
+            if norad is not None:            # satellite demandé (--capital iss)
+                pool = [i for i, n in enumerate(c.norads) if n == norad]
+                cat = c.cats[pool[0]] if pool else cat
             if not pool:
                 continue
             i = random.choice(pool)
@@ -1381,8 +1386,11 @@ class Scene:
                 self.hud_next = math.floor(now) + 1
             tw, th = self.hud_tex[1]
             self._draw_quad(self.hud_tex, self.w - tw - 36, self.h - th - 76)  # au-dessus du dock
+            followed = None                  # station suivie par la visite : sa légende remplace l'étiquette
+            if self.tour and self.tour.alpha > 0.01 and self.tour.cur.key.startswith("sat "):
+                followed = STATIONS.get(int(self.tour.cur.key[4:]))
             for name, p in station_pos.items():
-                if name in self.labels and not self._occluded(p, eye):
+                if name in self.labels and name != followed and not self._occluded(p, eye):
                     clip = proj @ view @ np.append(p, 1.0)
                     if clip[3] > 0:
                         sx = (clip[0] / clip[3] + 1) / 2 * self.w
@@ -1442,7 +1450,7 @@ def main():
     ap.add_argument("--stats", action="store_true", help="affiche la cadence réelle toutes les 10 s")
     ap.add_argument("--no-tour", action="store_true", help="vue principale : globe fixe, sans visite des capitales")
     ap.add_argument("--capital", help="vue principale : première étape de la visite "
-                                      "(code pays, ex. fr, ou « avion », « satellite »)")
+                                      "(code pays, ex. fr, ou « avion », « satellite », « iss », « tiangong »)")
     args = ap.parse_args()
 
     win = make_window(args)
