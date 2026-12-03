@@ -238,6 +238,7 @@ CLOUD_ETAG = DATA / ".clouds_etag"
 # NOAA, JMA), projection équirectangulaire, mise à jour toutes les 3 h environ.
 CLOUD_URL = "https://clouds.matteason.co.uk/images/4096x2048/clouds.jpg"
 CLOUD_CHECK = 3600
+CLOUD_MAX_STREAKS = 0.1     # part de traînées au-delà de laquelle la carte est refusée
 
 
 def _write_bytes(path: Path, data: bytes) -> None:
@@ -274,6 +275,26 @@ def update_aurora() -> None:
                                            "max": float(grid.max())}))
 
 
+def cloud_streaks(data: bytes) -> float:
+    """Part de la carte (±45° de latitude) faite de traînées horizontales.
+
+    Quand un satellite géostationnaire manque à la source (EUMETSAT), sa zone
+    est comblée en étirant les bords : du relief vertical, aucun relief
+    horizontal. Une carte complète donne 0, une carte réduite à Meteosat ~0,4.
+    """
+    import io
+
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(data)).convert("L").resize((1024, 512), Image.BILINEAR), dtype="f4")
+    band = a[128:384]
+    dx = np.abs(np.diff(band, axis=1))[:224, :992]   # relief horizontal et vertical,
+    dy = np.abs(np.diff(band, axis=0))[:224, :992]   # moyennés par blocs de 32 x 32
+    dx = dx.reshape(7, 32, 31, 32).mean((1, 3))
+    dy = dy.reshape(7, 32, 31, 32).mean((1, 3))
+    return float(((dx < 0.25 * dy) & (dy > 1)).mean())
+
+
 def update_clouds() -> None:
     # .clouds_etag est daté de la dernière vérification ; clouds.jpg ne change
     # que si l'image change (les moteurs de rendu la rechargent à ce moment-là).
@@ -299,6 +320,17 @@ def update_clouds() -> None:
         log.warning("nuages : réponse inattendue (%d octets)", len(data))
         return
     DATA.mkdir(parents=True, exist_ok=True)
+    try:
+        streaks = cloud_streaks(data)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("nuages : image illisible : %s", exc)
+        return
+    if streaks > CLOUD_MAX_STREAKS and CLOUD_FILE.exists():
+        # On note l'ETag pour ne pas la retélécharger : la suivante sera de nouveau vérifiée.
+        CLOUD_ETAG.write_text(etag)
+        log.warning("nuages : carte incomplète à la source (%.0f %% de traînées), "
+                    "on garde la précédente", streaks * 100)
+        return
     _write_bytes(CLOUD_FILE, data)
     CLOUD_ETAG.write_text(etag)
     log.info("nuages mis à jour (%d Ko)", len(data) // 1024)

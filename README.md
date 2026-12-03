@@ -29,7 +29,9 @@ actifs, à leur position réelle, calculée en continu.
   et presque pas côté jour. La légende donne l'indice Kp.
 - **Nuages réels** : carte mondiale du jour, assemblée à partir des satellites
   géostationnaires (projet *live-cloud-maps*, mise à jour toutes les 3 h environ),
-  vérifiée toutes les heures. Sans réseau, la texture de nuages fixe reprend le relais.
+  vérifiée toutes les heures. Une carte incomplète (satellite manquant à la source,
+  zone comblée par des traînées horizontales) est refusée : la précédente reste.
+  Sans réseau, la texture de nuages fixe reprend le relais.
 - **Avions** : les avions en vol (5 000 à 15 000 selon l'heure), en points crème
   avec une traînée de 10 min qui montre leur cap. Instantané toutes les 15 min ;
   entre deux, chaque avion avance sur son grand cercle à sa vitesse mesurée. Les
