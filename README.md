@@ -11,8 +11,9 @@ actifs, à leur position réelle, calculée en continu.
 - **Satellites** : orbites CelesTrak propagées avec SGP4 toutes les 2 s, puis
   interpolées à chaque image. Ceux qui passent dans l'ombre de la Terre s'assombrissent.
   Couleurs : Starlink (bleu), autres orbites basses (blanc/vert d'eau),
-  GNSS et orbites moyennes (ambre), géostationnaires (rose), elliptiques (violet).
-  L'ISS et Tiangong ont une trace dorée et leur nom.
+  GNSS et orbites moyennes (ambre), géostationnaires (rose), elliptiques (violet),
+  télescopes spatiaux (vert tendre). L'ISS et Tiangong ont une trace dorée et leur nom,
+  Hubble une trace verte et le sien.
 - **Séismes** : ceux de magnitude 2,5 ou plus des 7 derniers jours (USGS, repli EMSC),
   rafraîchis toutes les 10 min. Un point orangé dont la taille suit la magnitude ;
   pendant 24 h, des ondes s'en échappent, plus vives les premières heures, puis le
@@ -49,14 +50,18 @@ actifs, à leur position réelle, calculée en continu.
   avec le drapeau, le nom de la capitale, le pays et les coordonnées, puis repart :
   4 à 8,5 s de trajet, en reculant jusqu'à voir la Terre entière quand le saut est
   long. Pendant les trajets, la cadence monte à 30 images/s pour rester fluide.
-  Une étape sur quatre environ, la caméra va plutôt suivre un avion ou un satellite
-  tiré au hasard :
+  Une étape sur quatre environ, la caméra va plutôt suivre un avion, un satellite
+  ou un télescope spatial tiré au hasard :
   - un avion : son indicatif, le drapeau du pays d'immatriculation (déduit de son
     adresse radio OACI), le type d'appareil quand la source le donne, puis son
     altitude, sa vitesse et son cap ;
   - un satellite : son nom, sa catégorie (Starlink, orbite basse, GNSS, géostationnaire,
     elliptique, station spatiale), puis son altitude, sa vitesse et son numéro NORAD.
-    La caméra l'accompagne sur son orbite, et la Terre défile en dessous.
+    La caméra l'accompagne sur son orbite, et la Terre défile en dessous ;
+  - un télescope spatial (une étape « véhicule » sur cinq) : Hubble, Chandra, Fermi,
+    NuSTAR, XRISM, Einstein Probe, SVOM, SPHEREx, PUNCH… avec ce qu'il observe,
+    son agence, son année de lancement, son altitude et sa vitesse. James Webb et
+    Euclid n'y sont pas : ils tournent autour du point L2, à 1,5 million de km.
 
   | Kyiv, de nuit, sous les aurores | La Station spatiale internationale |
   |---|---|
@@ -104,7 +109,7 @@ Pour tester une vue dans une fenêtre normale :
 .venv/bin/python renderer.py --windowed --speed 60     # temps accéléré ×60
 .venv/bin/python renderer.py --windowed --stats        # cadence réelle
 .venv/bin/python renderer.py --windowed --capital jp   # commencer la visite par Tokyo
-.venv/bin/python renderer.py --windowed --capital avion  # ou par un avion, « satellite », « iss »
+.venv/bin/python renderer.py --windowed --capital avion  # ou « satellite », « telescope », « iss », « hubble »
 ```
 
 Pour désactiver le démarrage automatique, supprime

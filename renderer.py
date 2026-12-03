@@ -36,6 +36,31 @@ FONT_REG = "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"
 R_EARTH = 6371.0
 STEP = 2.0                      # secondes entre deux calculs SGP4 (interpolés)
 STATIONS = {25544: "ISS", 48274: "TIANGONG"}
+# Télescopes spatiaux en orbite terrestre (NORAD : nom, domaine, agence et année de lancement).
+# James Webb, Euclid ou Gaia sont au point L2, à 1,5 million de km : hors de la scène.
+TELESCOPES = {
+    20580: ("Hubble", "visible et ultraviolet", "NASA · ESA · 1990"),
+    25867: ("Chandra", "rayons X", "NASA · 1999"),
+    33053: ("Fermi", "rayons gamma", "NASA · 2008"),
+    38358: ("NuSTAR", "rayons X durs", "NASA · 2012"),
+    39089: ("NEOSSat", "astéroïdes géocroiseurs", "Agence spatiale canadienne · 2013"),
+    40930: ("AstroSat", "ultraviolet et rayons X", "ISRO · 2015"),
+    42758: ("Insight-HXMT", "rayons X durs", "CNSA · 2017"),
+    44874: ("CHEOPS", "exoplanètes", "ESA · 2019"),
+    49954: ("IXPE", "polarimétrie X", "NASA · ASI · 2021"),
+    54029: ("ASO-S", "observatoire solaire", "CAS · 2022"),
+    57800: ("XRISM", "spectroscopie X", "JAXA · NASA · 2023"),
+    58694: ("XPoSat", "polarimétrie X", "ISRO · 2024"),
+    58753: ("Einstein Probe", "sursauts X", "CAS · ESA · 2024"),
+    60089: ("SVOM", "sursauts gamma", "CNES · CNSA · 2024"),
+    63178: ("PUNCH NFI", "couronne solaire", "NASA · 2025"),
+    63179: ("PUNCH WFI 1", "vent solaire", "NASA · 2025"),
+    63180: ("PUNCH WFI 3", "vent solaire", "NASA · 2025"),
+    63181: ("PUNCH WFI 2", "vent solaire", "NASA · 2025"),
+    63182: ("SPHEREx", "infrarouge, ciel entier", "NASA · 2025"),
+}
+# Objets nommés à l'écran, avec leur trace
+LABELLED = {**STATIONS, 20580: "HUBBLE"}
 TRACK_N, TRACK_STEP = 90, 30.0  # trace des stations : 90 points sur 45 min
 DEG = math.pi / 180
 
@@ -47,12 +72,14 @@ STYLES = {
     "meo": ((1.0, 0.66, 0.22), 2.0, "GNSS · MEO"),
     "geo": ((1.0, 0.38, 0.62), 2.3, "géostationnaires"),
     "heo": ((0.85, 0.55, 1.0), 1.4, "elliptiques"),
+    "telescope": ((0.62, 1.0, 0.40), 2.4, "télescopes"),
 }
 CONSTELLATION_LEO = ((0.35, 1.0, 0.8), 1.0)   # OneWeb, Kuiper
 # visite : catégorie de satellite tirée (poids), et son nom dans la légende
 SAT_PICK = {"station": 0.08, "starlink": 0.27, "leo": 0.3, "meo": 0.13, "geo": 0.12, "heo": 0.1}
 SAT_KIND = {"station": "station spatiale", "starlink": "Starlink", "leo": "orbite basse",
-            "meo": "orbite moyenne", "geo": "géostationnaire", "heo": "orbite elliptique"}
+            "meo": "orbite moyenne", "geo": "géostationnaire", "heo": "orbite elliptique",
+            "telescope": "télescope spatial"}
 QUAKE_COLOR = (1.0, 0.32, 0.10)
 AURORA_COLOR = (0.25, 1.0, 0.55)
 PLANE_COLOR = (1.0, 0.90, 0.72)
@@ -69,6 +96,8 @@ TOUR_NEAR = 2.75                # distance de la caméra au centre de la Terre (
 TOUR_FAR = 5.4                  # recul maximal pendant un long trajet (Terre entière)
 TOUR_PUSH = 0.09                # lent rapprochement pendant l'arrêt (part de la hauteur)
 TOUR_VEHICLE = 0.25             # part des étapes consacrées à un avion ou un satellite
+TOUR_PICK = {"avion": 0.4, "satellite": 0.4, "telescope": 0.2}   # répartition de ces étapes
+TOUR_VEHICLES = ("avion", "satellite", "telescope", "iss", "tiangong", "hubble")
 TOUR_TILT = 14 * math.pi / 180  # vue légèrement oblique, depuis le sud
 TOUR_FPS = 30                   # cadence pendant les trajets (fluidité), sinon --fps
 
@@ -514,6 +543,8 @@ def classify(name, sat, norad):
     n = name.upper()
     if norad in STATIONS:
         return "station", None
+    if norad in TELESCOPES:
+        return "telescope", None
     if n.startswith("STARLINK"):
         return "starlink", None
     if n.startswith(("ONEWEB", "KUIPER")):
@@ -545,8 +576,8 @@ class Catalog:
             color, size, _ = STYLES[cat]
             if override:
                 color, size = override
-            if cat == "station":
-                stations.append((len(sats), STATIONS[norad], sat))
+            if norad in LABELLED:
+                stations.append((len(sats), LABELLED[norad], sat))
             sats.append(sat)
             names.append(name)
             norads.append(norad)
@@ -751,7 +782,7 @@ class CapitalTour:
                     _coords(c["lat"], c["lon"]), flag=c["cc"])
 
     def _next(self, now, first=None):
-        if first in ("avion", "satellite", "iss", "tiangong") and self.vehicles:
+        if first in TOUR_VEHICLES and self.vehicles:
             stop = self.vehicles(now, first)
             if stop:
                 return stop
@@ -954,15 +985,17 @@ class Scene:
         self.sat_vaos = {}
         self.tracks = {}
         for index, name, sat in catalog.stations:
-            col = np.array([(1.0 * a, 0.72 * a, 0.3 * a) for a in
+            tint = (1.0, 0.72, 0.3) if catalog.cats[index] == "station" else catalog.colors[index]
+            col = np.array([tuple(c * a for c in tint) for a in
                             (np.arange(TRACK_N + 1) / TRACK_N) ** 2.2 * 0.7], dtype="f4")
             pos_buf = self.ctx.buffer(reserve=(TRACK_N + 1) * 12, dynamic=True)
             vao = self.ctx.vertex_array(self.p_line, [(pos_buf, "3f", "in_pos"),
                                                       (self.ctx.buffer(col), "3f", "in_color")])
             self.tracks[index] = {"name": name, "sat": sat, "buf": pos_buf, "vao": vao,
                                   "pts": None, "next": 0.0}
-        self.labels = {name: self._text_texture(name, FONT_REG, 11, (255, 215, 140), spacing=2)
-                       for _, name, _ in catalog.stations} if self.view == "hero" else {}
+        self.labels = {name: self._text_texture(name, FONT_REG, 11, (255, 215, 140) if catalog.cats[i] == "station"
+                                                else (200, 255, 170), spacing=2)
+                       for i, name, _ in catalog.stations} if self.view == "hero" else {}
         self.hud_next = 0.0
 
     def _vao(self, ia, ib):
@@ -1012,7 +1045,7 @@ class Scene:
         if self.quake_vao:
             self.quake_vao.release()
             self.quake_vao = None
-        for tex, _ in self.quake_labels:
+        for tex, *_ in self.quake_labels:
             tex[0].release()
         self.quake_labels = []
         self.hud_next = 0.0
@@ -1051,13 +1084,17 @@ class Scene:
     # --- visite : avions et satellites ----------------------------------
     def _vehicle(self, now, kind=None):
         """Étape « véhicule » de la visite : un avion ou un satellite au hasard, ou None."""
-        if kind in ("iss", "tiangong"):
-            return self._sat_stop(now, norad={"iss": 25544, "tiangong": 48274}[kind]) if self.catalog else None
-        kinds = [k for k, ok in (("avion", self.plane_cpu is not None), ("satellite", self.catalog))
-                 if ok and kind in (None, k)]
-        random.shuffle(kinds)
-        for k in kinds:                      # sans avion récent (source en panne), un satellite
-            stop = self._plane_stop(now) if k == "avion" else self._sat_stop(now)
+        if kind in ("iss", "tiangong", "hubble"):
+            norad = {"iss": 25544, "tiangong": 48274, "hubble": 20580}[kind]
+            return self._sat_stop(now, norad=norad) if self.catalog else None
+        ok = {"avion": self.plane_cpu is not None, "satellite": bool(self.catalog),
+              "telescope": bool(self.catalog and self.catalog.counts.get("telescope"))}
+        kinds = [k for k in TOUR_PICK if ok[k] and kind in (None, k)]
+        # tirage pondéré sans remise : sans avion récent (source en panne), un satellite
+        kinds.sort(key=lambda k: random.random() ** (1 / TOUR_PICK[k]), reverse=True)
+        for k in kinds:
+            stop = (self._plane_stop(now) if k == "avion" else
+                    self._sat_stop(now, cat="telescope") if k == "telescope" else self._sat_stop(now))
             if stop:
                 return stop
         return None
@@ -1097,16 +1134,20 @@ class Scene:
         return Stop(f"avion {hexa}", pos, callsign or hexa.upper(), " · ".join(sub), detail,
                     flag=cc, h=1.1)
 
-    def _sat_stop(self, now, norad=None):
+    def _sat_stop(self, now, norad=None, cat=None):
         c = self.catalog
+        forced = cat
         for _ in range(20):
-            cat = random.choices(list(SAT_PICK), weights=list(SAT_PICK.values()))[0]
+            cat = forced or random.choices(list(SAT_PICK), weights=list(SAT_PICK.values()))[0]
             pool = [i for i, k in enumerate(c.cats) if k == cat] if c.counts.get(cat) else []
             if norad is not None:            # satellite demandé (--capital iss)
                 pool = [i for i, n in enumerate(c.norads) if n == norad]
                 cat = c.cats[pool[0]] if pool else cat
             if not pool:
                 continue
+            if cat == "telescope":           # une mission = une chance (les 4 satellites PUNCH comptent pour un)
+                mission = random.choice(sorted({TELESCOPES[c.norads[j]][0].split()[0] for j in pool}))
+                pool = [j for j in pool if TELESCOPES[c.norads[j]][0].split()[0] == mission]
             i = random.choice(pool)
             st = Catalog.state(c.sats[i], now)
             if st is None:
@@ -1122,9 +1163,15 @@ class Scene:
                 return last[0]
 
             low = r < 1.6                    # orbite basse : caméra plus proche, la Terre en fond
-            detail = f"altitude {(r - 1) * R_EARTH:,.0f} km · {v:.2f} km/s · NORAD {c.norads[i]}"
-            return Stop(f"sat {c.norads[i]}", pos, c.names[i] or f"NORAD {c.norads[i]}",
-                        "SATELLITE · " + SAT_KIND[cat].upper(), detail.replace(",", " ").replace(".", ","),
+            orbit = f"altitude {(r - 1) * R_EARTH:,.0f} km · {v:.2f} km/s".replace(",", " ").replace(".", ",")
+            tel = TELESCOPES.get(c.norads[i])
+            if tel:
+                name, domain, agency = tel
+                title, sub, detail = name, "TÉLESCOPE SPATIAL · " + domain.upper(), f"{agency} · {orbit}"
+            else:
+                title = c.names[i] or f"NORAD {c.norads[i]}"
+                sub, detail = "SATELLITE · " + SAT_KIND[cat].upper(), f"{orbit} · NORAD {c.norads[i]}"
+            return Stop(f"sat {c.norads[i]}", pos, title, sub, detail,
                         dot=tuple(c.colors[i]), h=0.85 if low else 0.35 * r)
         return None
 
@@ -1214,7 +1261,7 @@ class Scene:
         stamp = time.strftime("%H:%M:%S", time.gmtime(now))
         line1 = f"{c.count:,} satellites actifs · {stamp} UTC".replace(",", " ")
         items = [(STYLES[k][0], f"{STYLES[k][2]} {c.counts[k]:,}".replace(",", " "))
-                 for k in ("starlink", "leo", "meo", "geo", "heo") if c.counts.get(k)]
+                 for k in ("starlink", "leo", "meo", "geo", "heo", "telescope") if c.counts.get(k)]
         if self.quakes:
             items.append((QUAKE_COLOR, f"séismes 7 j {len(self.quakes)}"))
         if self.plane_count:
@@ -1473,7 +1520,7 @@ class Scene:
             self._draw_quad(self.hud_tex, self.w - tw - 36, self.h - th - 76)  # au-dessus du dock
             followed = None                  # station suivie par la visite : sa légende remplace l'étiquette
             if self.tour and self.tour.alpha > 0.01 and self.tour.cur.key.startswith("sat "):
-                followed = STATIONS.get(int(self.tour.cur.key[4:]))
+                followed = LABELLED.get(int(self.tour.cur.key[4:]))
             for name, p in station_pos.items():
                 if name in self.labels and name != followed and not self._occluded(p, eye):
                     clip = proj @ view @ np.append(p, 1.0)
@@ -1535,7 +1582,7 @@ def main():
     ap.add_argument("--stats", action="store_true", help="affiche la cadence réelle toutes les 10 s")
     ap.add_argument("--no-tour", action="store_true", help="vue principale : globe fixe, sans visite des capitales")
     ap.add_argument("--capital", help="vue principale : première étape de la visite "
-                                      "(code pays, ex. fr, ou « avion », « satellite », « iss », « tiangong »)")
+                                      "(code pays, ex. fr, ou « avion », « satellite », « telescope », « iss », « tiangong », « hubble »)")
     args = ap.parse_args()
 
     win = make_window(args)
