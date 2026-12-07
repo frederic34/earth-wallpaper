@@ -14,6 +14,11 @@ actifs, à leur position réelle, calculée en continu.
   GNSS et orbites moyennes (ambre), géostationnaires (rose), elliptiques (violet),
   télescopes spatiaux (vert tendre). L'ISS et Tiangong ont une trace dorée et leur nom,
   Hubble une trace verte et le sien.
+- **Lune** : à sa position réelle (distance comprise), avec sa phase, la lumière
+  cendrée sur sa partie sombre et le relief de la sonde LRO. Les éclipses sont
+  calculées : la Lune rougit dans l'ombre de la Terre, et l'ombre de la Lune passe
+  sur la Terre pendant une éclipse de Soleil. Vue depuis la Terre, elle ne fait que
+  0,5° : on la croise surtout pendant la visite (ci-dessous).
 - **Séismes** : ceux de magnitude 2,5 ou plus des 7 derniers jours (USGS, repli EMSC),
   rafraîchis toutes les 10 min. Un point orangé dont la taille suit la magnitude ;
   pendant 24 h, des ondes s'en échappent, plus vives les premières heures, puis le
@@ -65,7 +70,13 @@ actifs, à leur position réelle, calculée en continu.
   - un télescope spatial (une étape « véhicule » sur cinq) : Hubble, Chandra, Fermi,
     NuSTAR, XRISM, Einstein Probe, SVOM, SPHEREx, PUNCH… avec ce qu'il observe,
     son agence, son année de lancement, son altitude et sa vitesse. James Webb et
-    Euclid n'y sont pas : ils tournent autour du point L2, à 1,5 million de km.
+    Euclid n'y sont pas : ils tournent autour du point L2, à 1,5 million de km ;
+  - la Lune (une étape « véhicule » sur dix environ) : 11 s de trajet, en reculant
+    jusqu'à voir la Terre et la Lune ensemble. Quand elle est surtout éclairée vue
+    de la Terre, la caméra regarde sa face visible ; sinon elle passe derrière, et
+    montre la face cachée au soleil avec la Terre au-dessus du bord lunaire. La légende
+    donne la phase (ou l'éclipse en cours), la part éclairée, la distance et l'âge
+    de la Lune.
 
   | Kyiv, de nuit, sous les aurores | La Station spatiale internationale |
   |---|---|
@@ -113,7 +124,8 @@ Pour tester une vue dans une fenêtre normale :
 .venv/bin/python renderer.py --windowed --speed 60     # temps accéléré ×60
 .venv/bin/python renderer.py --windowed --stats        # cadence réelle
 .venv/bin/python renderer.py --windowed --capital jp   # commencer la visite par Tokyo
-.venv/bin/python renderer.py --windowed --capital avion  # ou « satellite », « telescope », « iss », « hubble »
+.venv/bin/python renderer.py --windowed --capital avion  # ou « satellite », « telescope », « iss », « hubble », « lune »
+.venv/bin/python renderer.py --windowed --capital lune --at 2026-03-03T11:33Z  # date simulée : éclipse de Lune
 ```
 
 Pour désactiver le démarrage automatique, supprime
@@ -135,7 +147,7 @@ Pour désactiver le démarrage automatique, supprime
 | `assets/borders.npz` | Contour de chacun de ces pays, simplifié à ~1 km près (560 Ko), régénéré par `tools/build_borders.py` |
 | `tools/build_capitals.py` | Régénère ces trois fichiers (Wikidata, flagcdn.com, table OACI de tar1090) ; à relancer si une capitale change |
 | `data/active.tle` | Cache des orbites (CelesTrak `GROUP=active`), rafraîchi au plus toutes les 12 h |
-| `assets/textures/` | Textures de la Terre (jour, nuit, relief/rugosité/nuages), fournies avec les exemples three.js et dérivées des images NASA |
+| `assets/textures/` | Textures de la Terre (jour, nuit, relief/rugosité/nuages), fournies avec les exemples three.js et dérivées des images NASA ; de la Lune (couleur LROC 2048×1024, relief LOLA converti en carte de normales) |
 
 Les fenêtres de rendu sont de type `_NET_WM_WINDOW_TYPE_DESKTOP`, sans zone de clic
 (forme d'entrée X vide). Les clics vont donc directement aux icônes et au menu du bureau.
@@ -175,9 +187,11 @@ d'adresses OACI proviennent de l'annexe 10 de l'OACI, dans la version qu'en tien
 [tar1090](https://github.com/wiedehopf/tar1090). Les contours des pays viennent de
 [Natural Earth](https://www.naturalearthdata.com) (1:10m, domaine public).
 
-Les textures de `assets/textures/` proviennent des exemples de
+Les textures de la Terre proviennent des exemples de
 [three.js](https://github.com/mrdoob/three.js) (licence MIT) et sont dérivées
-d'images de la NASA (domaine public). Les données téléchargées au lancement
+d'images de la NASA (domaine public). Celles de la Lune viennent du
+[CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) du NASA Scientific Visualization
+Studio (images LRO/LROC et relief LOLA, domaine public). Les données téléchargées au lancement
 restent soumises aux conditions de leurs fournisseurs : CelesTrak, USGS, EMSC,
 NOAA SWPC, *live-cloud-maps*, OpenSky Network (usage non commercial),
 adsb.lol (ODbL) et adsb.fi.

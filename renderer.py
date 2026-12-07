@@ -97,12 +97,15 @@ TOUR_NEAR = 2.75                # distance de la caméra au centre de la Terre (
 TOUR_FAR = 5.4                  # recul maximal pendant un long trajet (Terre entière)
 TOUR_PUSH = 0.09                # lent rapprochement pendant l'arrêt (part de la hauteur)
 TOUR_VEHICLE = 0.25             # part des étapes consacrées à un avion ou un satellite
-TOUR_PICK = {"avion": 0.4, "satellite": 0.4, "telescope": 0.2}   # répartition de ces étapes
-TOUR_VEHICLES = ("avion", "satellite", "telescope", "iss", "tiangong", "hubble")
+TOUR_PICK = {"avion": 0.4, "satellite": 0.4, "telescope": 0.2, "lune": 0.12}  # répartition de ces étapes
+TOUR_VEHICLES = ("avion", "satellite", "telescope", "iss", "tiangong", "hubble", "lune")
 TOUR_TILT = 14 * math.pi / 180  # vue légèrement oblique, depuis le sud
 TOUR_FPS = 30                   # cadence pendant les trajets (fluidité), sinon --fps
 BORDER_COLOR = (1.0, 0.86, 0.55)  # contour du pays visité : or pâle
 BORDER_DRAW = 2.5               # secondes pour tracer le contour à l'arrivée
+MOON_RADIUS = 1737.4 / 6371     # rayons terrestres
+MOON_FLY = 11.0                 # trajet vers la Lune ou retour (s)
+MOON_BUMP = 95.0                # recul en milieu de trajet : la Terre et la Lune dans le cadre
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +126,8 @@ def look_at(eye, target, up):
     f = target - eye
     f = f / np.linalg.norm(f)
     s = np.cross(f, up)
+    if np.linalg.norm(s) < 1e-6:                 # regard vertical : autre « haut »
+        s = np.cross(f, np.array([0.0, 0.0, 1.0]))
     s = s / np.linalg.norm(s)
     u = np.cross(s, f)
     m = np.identity(4, dtype="f4")
@@ -151,16 +156,94 @@ def gmst(t):
     return ((280.46061837 + 360.98564736629 * d) % 360) * DEG
 
 
+def _sun_lambda(n):
+    """Longitude écliptique du Soleil (radians), n jours après J2000."""
+    L = (280.460 + 0.9856474 * n) * DEG
+    g = (357.528 + 0.9856003 * n) * DEG
+    return L + (1.915 * math.sin(g) + 0.020 * math.sin(2 * g)) * DEG
+
+
+def _ecliptic(lam, beta, n):
+    """Direction écliptique -> repère de rendu (ECI x,y,z -> x,z,-y)."""
+    eps = (23.439 - 0.0000004 * n) * DEG
+    cb = math.cos(beta)
+    x, y0, z0 = cb * math.cos(lam), cb * math.sin(lam), math.sin(beta)
+    y = math.cos(eps) * y0 - math.sin(eps) * z0
+    z = math.sin(eps) * y0 + math.cos(eps) * z0
+    return np.array([x, z, -y])
+
+
 def sun_direction(t):
     """Direction du Soleil dans le repère de rendu (ECI x,y,z -> x,z,-y)."""
     n = julian(t) - 2451545.0
-    L = (280.460 + 0.9856474 * n) * DEG
-    g = (357.528 + 0.9856003 * n) * DEG
-    lam = L + (1.915 * math.sin(g) + 0.020 * math.sin(2 * g)) * DEG
-    eps = (23.439 - 0.0000004 * n) * DEG
-    x, y, z = math.cos(lam), math.cos(eps) * math.sin(lam), math.sin(eps) * math.sin(lam)
-    v = np.array([x, z, -y], dtype="f4")
+    v = _ecliptic(_sun_lambda(n), 0.0, n).astype("f4")
     return v / np.linalg.norm(v)
+
+
+def moon_ecliptic(t):
+    """Longitude, latitude écliptiques (radians, équinoxe de la date) et distance
+    (rayons terrestres) de la Lune.
+
+    Orbite képlérienne et ses 12 + 5 + 2 principales perturbations (méthode de
+    P. Schlyter) : ~2' près, les éclipses tombent à quelques minutes près.
+    """
+    d = julian(t) - 2451543.5
+    N = (125.1228 - 0.0529538083 * d) * DEG              # nœud ascendant
+    inc = 5.1454 * DEG
+    w = (318.0634 + 0.1643573223 * d) * DEG              # argument du périgée
+    a, e = 60.2666, 0.054900
+    M = (115.3654 + 13.0649929509 * d) % 360 * DEG       # anomalie moyenne
+    ws = (282.9404 + 4.70935e-5 * d) * DEG
+    Ms = (356.0470 + 0.9856002585 * d) % 360 * DEG       # anomalie moyenne du Soleil
+    E = M + e * math.sin(M) * (1 + e * math.cos(M))
+    for _ in range(4):
+        E -= (E - e * math.sin(E) - M) / (1 - e * math.cos(E))
+    xv, yv = a * (math.cos(E) - e), a * math.sqrt(1 - e * e) * math.sin(E)
+    v, r = math.atan2(yv, xv), math.hypot(xv, yv)
+    vw = v + w
+    xh = r * (math.cos(N) * math.cos(vw) - math.sin(N) * math.sin(vw) * math.cos(inc))
+    yh = r * (math.sin(N) * math.cos(vw) + math.cos(N) * math.sin(vw) * math.cos(inc))
+    zh = r * math.sin(vw) * math.sin(inc)
+    lon, lat = math.atan2(yh, xh), math.atan2(zh, math.hypot(xh, yh))
+    Lm = M + w + N
+    D, F = Lm - Ms - ws, Lm - N                          # élongation moyenne, argument de latitude
+    lon += DEG * (-1.274 * math.sin(M - 2 * D) + 0.658 * math.sin(2 * D) - 0.186 * math.sin(Ms)
+                  - 0.059 * math.sin(2 * M - 2 * D) - 0.057 * math.sin(M - 2 * D + Ms)
+                  + 0.053 * math.sin(M + 2 * D) + 0.046 * math.sin(2 * D - Ms) + 0.041 * math.sin(M - Ms)
+                  - 0.035 * math.sin(D) - 0.031 * math.sin(M + Ms) - 0.015 * math.sin(2 * F - 2 * D)
+                  + 0.011 * math.sin(M - 4 * D))
+    lat += DEG * (-0.173 * math.sin(F - 2 * D) - 0.055 * math.sin(M - F - 2 * D)
+                  - 0.046 * math.sin(M + F - 2 * D) + 0.033 * math.sin(F + 2 * D) + 0.017 * math.sin(2 * M + F))
+    r += -0.58 * math.cos(M - 2 * D) - 0.46 * math.cos(2 * D)
+    return lon, lat, r
+
+
+def moon_position(t):
+    """Centre de la Lune dans le repère de rendu, en rayons terrestres."""
+    lam, beta, r = moon_ecliptic(t)
+    return _ecliptic(lam, beta, julian(t) - 2451545.0) * r
+
+
+def moon_phase(t):
+    """Fraction éclairée, croissante ou non, et âge (jours depuis la nouvelle lune)."""
+    lam, beta, _ = moon_ecliptic(t)
+    d = (lam - _sun_lambda(julian(t) - 2451545.0)) % (2 * math.pi)
+    elong = math.acos(math.cos(beta) * math.cos(d))
+    return (1 - math.cos(elong)) / 2, d < math.pi, d / (2 * math.pi) * 29.530589
+
+
+def moon_model(t):
+    """Matrice modèle de la Lune : face visible tournée vers la Terre, pôle vers le nord de l'écliptique."""
+    m = moon_position(t)
+    x = -m / np.linalg.norm(m)                          # longitude 0 face à la Terre
+    eps = 23.439 * DEG
+    y = np.array([0.0, math.cos(eps), math.sin(eps)])   # pôle de l'écliptique (à 1,5° près)
+    y = y - (y @ x) * x
+    y /= np.linalg.norm(y)
+    out = np.identity(4)
+    out[:3, 0], out[:3, 1], out[:3, 2] = x * MOON_RADIUS, y * MOON_RADIUS, np.cross(x, y) * MOON_RADIUS
+    out[:3, 3] = m
+    return out.astype("f4"), m
 
 
 def sphere(radius, wseg, hseg):
@@ -207,9 +290,22 @@ void main() {
 EARTH_FS = """
 #version 330
 uniform sampler2D dayMap, nightMap, brcMap, cloudMap;
-uniform vec3 uSun, uCam; uniform float uCloudShift, uLiveClouds;
+uniform vec3 uSun, uCam, uMoon; uniform float uCloudShift, uLiveClouds, uMoonR;
 in vec2 vUv; in vec3 vN; in vec3 vP;
 out vec4 fragColor;
+
+// Part du disque solaire cachée par la Lune, vue de ce point (éclipse de Soleil)
+float eclipse(vec3 p) {
+    vec3 dm = uMoon - p;
+    float dist = length(dm);
+    dm /= dist;
+    if (dot(dm, uSun) <= 0.0) return 0.0;
+    float sep = length(cross(dm, uSun));
+    float as = 0.00465, am = uMoonR / dist;
+    float part = clamp((as + am - sep) / (2.0 * min(as, am)), 0.0, 1.0);
+    return part * part * (3.0 - 2.0 * part) * min(1.0, am * am / (as * as));
+}
+
 void main() {
     vec3 n = normalize(vN);
     vec3 v = normalize(uCam - vP);
@@ -229,6 +325,7 @@ void main() {
     float spec = pow(max(dot(n, h), 0.0), 70.0) * ocean * light;
     vec3 dayCol = day * (0.03 + 1.25 * light) + vec3(1.0, 0.86, 0.66) * spec * 0.9;
     dayCol = mix(dayCol, vec3(1.0) * (0.02 + 1.15 * light), cloud * 0.92);
+    dayCol *= 1.0 - 0.985 * eclipse(vP);
 
     vec3 lights = night * night * 1.6 * (1.0 - 0.75 * cloud);
     vec3 col = mix(lights, dayCol, dayMix);
@@ -238,6 +335,59 @@ void main() {
          + vec3(1.0, 0.42, 0.15) * fres * exp(-pow(mu / 0.07, 2.0)) * 0.55;
     col = mix(col, vec3(0.30, 0.55, 1.0) * light, 0.18 * fres);
 
+    fragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}
+"""
+
+MOON_VS = """
+#version 330
+uniform mat4 uProj, uView, uModel;
+in vec3 in_pos; in vec2 in_uv;
+out vec2 vUv; out vec3 vL; out vec3 vP;
+void main() {
+    vUv = in_uv;
+    vL = in_pos;
+    vec4 wp = uModel * vec4(in_pos, 1.0);
+    vP = wp.xyz;
+    gl_Position = uProj * uView * wp;
+}
+"""
+
+MOON_FS = """
+#version 330
+uniform sampler2D colorMap, normalMap;
+uniform mat4 uModel;
+uniform vec3 uSun, uCam;
+in vec2 vUv; in vec3 vL; in vec3 vP;
+out vec4 fragColor;
+void main() {
+    vec3 lp = normalize(vL);
+    vec3 east = normalize(vec3(lp.z, 0.0, -lp.x) + vec3(0.0, 0.0, 1e-5));
+    vec3 north = cross(lp, east);
+    vec3 t = texture(normalMap, vUv).xyz * 2.0 - 1.0;
+    mat3 R = mat3(normalize(uModel[0].xyz), normalize(uModel[1].xyz), normalize(uModel[2].xyz));
+    vec3 n = normalize(R * (t.x * east + t.y * north + t.z * lp));
+    vec3 ng = R * lp;
+    vec3 v = normalize(uCam - vP);
+    float mu0 = max(dot(n, uSun), 0.0) * smoothstep(-0.02, 0.04, dot(ng, uSun));
+    float mu = max(dot(n, v), 0.0);
+    // Lommel-Seeliger (pleine lune uniforme, sans assombrissement au bord) mêlé de Lambert
+    float lit = mix(mu0, 2.0 * mu0 / (mu0 + mu + 1e-3), 0.6);
+
+    // ombre de la Terre (éclipse de Lune) : pénombre puis ombre rouge
+    float s = dot(vP, uSun);
+    float d = length(vP - s * uSun);
+    float umbra = 1.02 + s * 0.00465, pen = 1.02 - s * 0.00465;     // s < 0 derrière la Terre
+    float sh = s < 0.0 ? smoothstep(umbra - 0.04, pen, d) : 1.0;
+    vec3 shadow = mix(vec3(0.075, 0.022, 0.008), vec3(1.0), sh);
+
+    // lumière cendrée : la Terre éclairée vue de la Lune
+    vec3 toE = normalize(-vP);
+    float earthPhase = 0.5 + 0.5 * dot(toE, -uSun);
+    vec3 ashen = vec3(0.55, 0.68, 1.0) * 0.012 * earthPhase * max(dot(ng, toE), 0.0);
+
+    vec3 alb = pow(texture(colorMap, vUv).rgb, vec3(2.2));
+    vec3 col = alb * (1.35 * lit * shadow + ashen);
     fragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }
 """
@@ -272,7 +422,7 @@ void main() {
 SAT_VS = """
 #version 330
 uniform mat4 uProj, uView;
-uniform float uT, uScale; uniform vec3 uSun;
+uniform float uT, uScale, uFade; uniform vec3 uSun;
 in vec3 in_a; in vec3 in_b; in vec3 in_color; in float in_size;
 out vec3 vColor;
 void main() {
@@ -285,7 +435,7 @@ void main() {
     float px = in_size * 15.0 * uScale / -mv.z;
     float dim = clamp(px / 2.2, 0.6, 1.0);
     gl_PointSize = clamp(px, 2.2, 10.0);
-    vColor = in_color * mix(0.16, 1.0, lit) * dim * step(0.5, length(p));
+    vColor = in_color * mix(0.16, 1.0, lit) * dim * uFade * step(0.5, length(p));
 }
 """
 
@@ -805,11 +955,29 @@ class Stop:
     """Une étape de la visite : un point à survoler (fixe ou mobile) et sa légende."""
 
     def __init__(self, key, pos, title, subtitle, detail, flag=None, dot=None,
-                 h=TOUR_NEAR - 1, tilt=TOUR_TILT):
+                 h=TOUR_NEAR - 1, tilt=TOUR_TILT, view=None, radius=0.0):
         self.key, self.pos = key, pos          # pos(now, rot) -> position (rayons terrestres)
         self.title, self.subtitle, self.detail = title, subtitle, detail
         self.flag, self.dot = flag, dot        # code pays du drapeau, ou couleur d'une pastille
         self.h, self.tilt = h, tilt            # hauteur de la caméra au-dessus du point, inclinaison
+        self.view = view                       # view(now) -> (œil, point visé) : cadrage propre (Lune)
+        self.radius = radius                   # rayon de l'objet visé : légende posée à côté
+
+
+def _slerp(a, b, s):
+    """Rotation progressive du vecteur unitaire a vers b (passe par un côté quelconque s'ils sont opposés)."""
+    axis = np.cross(a, b)
+    n = np.linalg.norm(axis)
+    ang = math.atan2(n, a @ b)
+    if n < 1e-6:
+        if a @ b > 0:
+            return a
+        axis = np.cross(a, [0.0, 1.0, 0.0])
+        axis = axis if np.linalg.norm(axis) > 1e-6 else np.cross(a, [1.0, 0.0, 0.0])
+        n = np.linalg.norm(axis)
+    k = axis / n
+    th = ang * s
+    return a * math.cos(th) + np.cross(k, a) * math.sin(th) + k * (k @ a) * (1 - math.cos(th))
 
 
 def _coords(lat, lon):
@@ -889,6 +1057,8 @@ class CapitalTour:
                                     * math.cos(la1 * DEG) * math.cos((lo1 - lo0) * DEG), -1.0), 1.0))
             dlon = abs((lo1 - lo0 + 180) % 360 - 180) * DEG
             self.fly = 4.0 + 4.5 * max(ang, 0.7 * dlon) / math.pi      # 4 à 8,5 s
+            if self.cur.view or self.prev.view:
+                self.fly = MOON_FLY
 
     def camera(self, t, now, rot):
         """Œil et point visé, pour l'instant t (horloge murale), now (temps simulé) et la rotation de la Terre."""
@@ -898,6 +1068,8 @@ class CapitalTour:
         self.target = cur.pos(now, rot)
         la1, lo1, r1 = _latlon(self.target)
         self.flying = u < self.fly
+        if cur.view or (self.flying and prev is not None and prev.view):
+            return self._far(u, now, rot)
         if self.flying:
             s = _smooth(u / self.fly)
             if prev is None:
@@ -926,6 +1098,42 @@ class CapitalTour:
         south = south / n if n > 1e-6 else np.array([0.0, 0.0, 1.0])
         eye = (d * math.cos(tilt) + south * math.sin(tilt)) * e
         return eye, d * r
+
+    def _pose(self, stop, now, rot, w):
+        """Œil et point visé à l'arrêt sur stop, w = avancement de l'arrêt (0 à 1)."""
+        if stop.view:
+            eye, target = stop.view(now)
+            return target + (eye - target) * (1 - TOUR_PUSH * w), target
+        p = stop.pos(now, rot)
+        d = p / np.linalg.norm(p)
+        south = d[1] * d - np.array([0.0, 1.0, 0.0])
+        n = np.linalg.norm(south)
+        south = south / n if n > 1e-6 else np.array([0.0, 0.0, 1.0])
+        e = np.linalg.norm(p) + stop.h * (1 - TOUR_PUSH * w)
+        return (d * math.cos(stop.tilt) + south * math.sin(stop.tilt)) * e, p
+
+    def _far(self, u, now, rot):
+        """Arrêt sur la Lune, et trajets qui y mènent ou en reviennent : la caméra recule
+        jusqu'à voir la Terre et la Lune ensemble, tourne, puis s'approche de l'autre."""
+        cur, prev = self.cur, self.prev
+        e1, t1 = self._pose(cur, now, rot, 0.0)
+        if not self.flying:
+            self.dwell = u - self.fly
+            self.alpha = _smooth((u - self.fly) / 1.5) * _smooth((self.fly + TOUR_DWELL - u) / 1.2)
+            eye, target = self._pose(cur, now, rot, (u - self.fly) / TOUR_DWELL)
+            self.target = cur.pos(now, rot)
+            return eye, target
+        self.alpha, self.dwell = 0.0, -1.0
+        if prev is None:
+            e0, t0 = e1 / np.linalg.norm(e1) * TOUR_FAR, np.zeros(3)
+        else:
+            e0, t0 = self._pose(prev, now, rot, 1.0)
+        s = _smooth(u / self.fly)
+        d0, d1 = e0 - t0, e1 - t1
+        n0, n1 = np.linalg.norm(d0), np.linalg.norm(d1)
+        target = t0 + (t1 - t0) * _smooth(s)          # le point visé part après le recul
+        dist = math.exp(math.log(n0) + (math.log(n1) - math.log(n0)) * s) + MOON_BUMP * math.sin(math.pi * s) ** 2
+        return target + _slerp(d0 / n0, d1 / n1, s) * dist, target
 
 
 # ---------------------------------------------------------------------------
@@ -978,6 +1186,16 @@ class Scene:
         self.p_earth["dayMap"] = 0
         self.p_earth["nightMap"] = 1
         self.p_earth["brcMap"] = 2
+
+        self.p_moon = ctx.program(vertex_shader=MOON_VS, fragment_shader=MOON_FS)
+        data, idx = sphere(1.0, 128, 64)
+        self.moon = ctx.vertex_array(self.p_moon, [(ctx.buffer(data), "3f 2f", "in_pos", "in_uv")],
+                                     ctx.buffer(idx))
+        self.tex_moon = self._texture("moon_color_2048.jpg")
+        self.tex_moon_n = self._texture("moon_normal_1440.jpg")
+        self.p_moon["colorMap"] = 0
+        self.p_moon["normalMap"] = 1
+        self.p_earth["uMoonR"].value = MOON_RADIUS
 
         self._make_stars()
         quad = np.array([0, 0, 1, 0, 0, 1, 1, 1], dtype="f4")
@@ -1242,12 +1460,12 @@ class Scene:
             norad = {"iss": 25544, "tiangong": 48274, "hubble": 20580}[kind]
             return self._sat_stop(now, norad=norad) if self.catalog else None
         ok = {"avion": self.plane_cpu is not None, "satellite": bool(self.catalog),
-              "telescope": bool(self.catalog and self.catalog.counts.get("telescope"))}
+              "telescope": bool(self.catalog and self.catalog.counts.get("telescope")), "lune": True}
         kinds = [k for k in TOUR_PICK if ok[k] and kind in (None, k)]
         # tirage pondéré sans remise : sans avion récent (source en panne), un satellite
         kinds.sort(key=lambda k: random.random() ** (1 / TOUR_PICK[k]), reverse=True)
         for k in kinds:
-            stop = (self._plane_stop(now) if k == "avion" else
+            stop = (self._plane_stop(now) if k == "avion" else self._moon_stop(now) if k == "lune" else
                     self._sat_stop(now, cat="telescope") if k == "telescope" else self._sat_stop(now))
             if stop:
                 return stop
@@ -1287,6 +1505,52 @@ class Scene:
         detail = f"altitude {alt:,.0f} m · {speed * 3.6:,.0f} km/h · cap {track:.0f}°".replace(",", " ")
         return Stop(f"avion {hexa}", pos, callsign or hexa.upper(), " · ".join(sub), detail,
                     flag=cc, h=1.1)
+
+    @staticmethod
+    def _moon_stop(now):
+        """Étape « Lune » : face visible quand elle est surtout éclairée vue de la Terre ;
+        sinon vue de derrière, face cachée au soleil et Terre au-dessus de son bord."""
+        k, waxing, age = moon_phase(now)
+        far = k < 0.5
+
+        def view(now):
+            m = moon_position(now)
+            u = m / np.linalg.norm(m)
+            south = u[1] * u - np.array([0.0, 1.0, 0.0])
+            south /= np.linalg.norm(south)
+            if not far:
+                return m - u * 2.3 + south * 0.3, m
+            eye = m + u * 3.2 - south * 0.5                  # au-dessus de la ligne Terre-Lune : la Terre en haut
+            look = (m - eye) / np.linalg.norm(m - eye) + -eye / np.linalg.norm(eye)
+            return eye, eye + look / np.linalg.norm(look) * 3.2
+
+        if k < 0.03:
+            name = "NOUVELLE LUNE"
+        elif k > 0.97:
+            name = "PLEINE LUNE"
+        elif abs(k - 0.5) < 0.06:
+            name = "PREMIER QUARTIER" if waxing else "DERNIER QUARTIER"
+        elif k < 0.5:
+            name = "PREMIER CROISSANT" if waxing else "DERNIER CROISSANT"
+        else:
+            name = "GIBBEUSE CROISSANTE" if waxing else "GIBBEUSE DÉCROISSANTE"
+        m, sun = moon_position(now), sun_direction(now).astype("f8")
+        along = m @ sun
+        axis = np.linalg.norm(m - along * sun)         # distance à l'axe de l'ombre de la Terre
+        if along < 0 and axis < 1.02 + along * 0.00465 - MOON_RADIUS:
+            name = "ÉCLIPSE TOTALE"
+        elif along < 0 and axis < 1.02 + along * 0.00465 + MOON_RADIUS:
+            name = "ÉCLIPSE PARTIELLE"
+        elif along < 0 and axis < 1.02 - along * 0.00465 + MOON_RADIUS:
+            name = "ÉCLIPSE PAR LA PÉNOMBRE"
+        km = (np.linalg.norm(m) - 1 - MOON_RADIUS) * R_EARTH
+        detail = (f"éclairée à {k * 100:.0f} % · {km:,.0f} km de la surface · âge {age:.1f} j"
+                  .replace(",", " ").replace(".", ","))
+        if far:
+            detail += " · face cachée"
+        return Stop("lune", lambda now, rot: moon_position(now), "La Lune",
+                    "SATELLITE NATUREL · " + name, detail, dot=(0.82, 0.80, 0.74),
+                    view=view, radius=MOON_RADIUS)
 
     def _sat_stop(self, now, norad=None, cat=None):
         c = self.catalog
@@ -1384,7 +1648,7 @@ class Scene:
             eye = np.array([math.cos(az) * math.cos(el), math.sin(el), math.sin(az) * math.cos(el)]) * 5.4
             view = look_at(eye, np.zeros(3), np.array([0, 1, 0.0]))
             offset = 0.28        # Terre décalée vers la droite (icônes à gauche)
-        proj = perspective(fov, aspect, 0.01, 2000)
+        proj = perspective(fov, aspect, max(0.01, 0.002 * float(np.linalg.norm(eye))), 2000)
         if offset:
             proj[0] += offset * proj[3]
         return proj, view, eye.astype("f4")
@@ -1529,6 +1793,8 @@ class Scene:
         P, V = gl(proj), gl(view)
         # de près (visite des capitales), les points ne grossissent pas autant que la distance le voudrait
         near_k = min(1.0, float(np.linalg.norm(eye)) / TOUR_FAR) ** 0.85 if self.tour else 1.0
+        # vue lointaine (trajet vers la Lune) : satellites et avions s'estompent, la Terre reste lisible
+        far_fade = min(1.0, max(0.1, 1 - (float(np.linalg.norm(eye)) - 12) / 20))
         ctx.clear(0, 0, 0, 1, depth=1.0)
 
         # étoiles
@@ -1552,12 +1818,25 @@ class Scene:
         pe["uCam"].value = tuple(eye)
         pe["uCloudShift"].value = (now / 86400 * 0.15) % 1.0
         pe["uLiveClouds"].value = 1.0 if self.tex_clouds else 0.0
+        moon_m, moon_p = moon_model(now)
+        pe["uMoon"].value = tuple(moon_p)
         self.tex_day.use(0)
         self.tex_night.use(1)
         self.tex_brc.use(2)
         if self.tex_clouds:
             self.tex_clouds.use(3)
         self.earth.render()
+
+        # Lune (position, phase et éclipses réelles)
+        pm = self.p_moon
+        pm["uProj"].write(P)
+        pm["uView"].write(V)
+        pm["uModel"].write(gl(moon_m))
+        pm["uSun"].value = tuple(sun)
+        pm["uCam"].value = tuple(eye)
+        self.tex_moon.use(0)
+        self.tex_moon_n.use(1)
+        self.moon.render()
 
         # contour du pays visité (sous l'atmosphère, qui le voile près du bord)
         if self.tour:
@@ -1634,10 +1913,10 @@ class Scene:
             pp["uTrail"].value = PLANE_TRAIL
             (heads, _), (trails, _) = self.plane_vaos
             pp["uPoint"].value = 0.0
-            pp["uColor"].value = tuple(c * 0.22 for c in PLANE_COLOR)
+            pp["uColor"].value = tuple(c * 0.22 * far_fade for c in PLANE_COLOR)
             trails.render(moderngl.LINES)
             pp["uPoint"].value = 1.0
-            pp["uColor"].value = tuple(c * PLANE_GAIN for c in PLANE_COLOR)
+            pp["uColor"].value = tuple(c * PLANE_GAIN * far_fade for c in PLANE_COLOR)
             heads.render(moderngl.POINTS)
 
         # satellites
@@ -1650,6 +1929,7 @@ class Scene:
             ps["uView"].write(V)
             ps["uT"].value = u
             ps["uScale"].value = self.h / 1080 * near_k
+            ps["uFade"].value = far_fade
             ps["uSun"].value = tuple(sun)
             vao.render(moderngl.POINTS)
 
@@ -1680,8 +1960,9 @@ class Scene:
             followed = None                  # station suivie par la visite : sa légende remplace l'étiquette
             if self.tour and self.tour.alpha > 0.01 and self.tour.cur.key.startswith("sat "):
                 followed = LABELLED.get(int(self.tour.cur.key[4:]))
+            far = float(np.linalg.norm(eye)) > 12
             for name, p in station_pos.items():
-                if name in self.labels and name != followed and not self._occluded(p, eye):
+                if not far and name in self.labels and name != followed and not self._occluded(p, eye):
                     clip = proj @ view @ np.append(p, 1.0)
                     if clip[3] > 0:
                         sx = (clip[0] / clip[3] + 1) / 2 * self.w
@@ -1704,14 +1985,19 @@ class Scene:
                     sy = (1 - clip[1] / clip[3]) / 2 * self.h
                     a = self.tour.alpha
                     mw, mh = self.marker[1]
-                    self._draw_quad(self.marker, sx - mw / 2, sy - mh / 2, a)
                     cw, ch = self.caption[1]
-                    x = self._caption_x(stop, sx, sy, cw, ch, mw, model, proj @ view, eye)
+                    if stop.radius:              # astre : pas de repère, légende au-delà de son disque
+                        rpx = stop.radius * proj[1, 1] / clip[3] * self.h / 2
+                        x = self._caption_x(stop, sx, sy, cw, ch, (rpx + 20 * self.h / 1080) / 0.6,
+                                           model, proj @ view, eye)
+                    else:
+                        self._draw_quad(self.marker, sx - mw / 2, sy - mh / 2, a)
+                        x = self._caption_x(stop, sx, sy, cw, ch, mw, model, proj @ view, eye)
                     if self.cap_x is None:
                         self.cap_x = x
                     self.cap_x += (x - self.cap_x) * 0.25                # sans à-coups
                     self._draw_quad(self.caption, self.cap_x, sy - ch / 2, a)
-            for lab, c, _t in self.quake_labels:
+            for lab, c, _t in ([] if far else self.quake_labels):
                 p = model[:3, :3] @ c
                 to_eye = eye - p
                 if p @ to_eye < 0.35 * np.linalg.norm(to_eye):   # face cachée ou trop près du bord
@@ -1725,24 +2011,24 @@ class Scene:
         """Abscisse de la légende : à droite du marqueur, mais au-delà du contour du pays
         sur la hauteur qu'elle occupe ; à gauche du contour si la place manque à droite."""
         right_x = sx + mw * 0.6
+        left_x = sx - mw * 0.6 - cw
         pts = self.border_pts
-        if pts is None or self.border[0] != stop.key:
-            return right_x
-        w = pts @ model[:3, :3].T
-        front = np.einsum("ij,ij->i", w, eye - w) > 0           # face visible de la Terre
-        clip = np.c_[w, np.ones(len(w))] @ pv.T
-        ok = front & (clip[:, 3] > 0)
-        x = (clip[:, 0] / clip[:, 3] + 1) / 2 * self.w
-        y = (1 - clip[:, 1] / clip[:, 3]) / 2 * self.h
-        band = ok & (np.abs(y - sy) < ch / 2 + 8) & (np.abs(x - sx) < 0.45 * self.w)
-        gap = 14 * self.h / 1080
-        right = x[band & (x > sx)]
-        if right.size:
-            right_x = max(right_x, float(right.max()) + gap)
+        if pts is not None and self.border[0] == stop.key:
+            w = pts @ model[:3, :3].T
+            front = np.einsum("ij,ij->i", w, eye - w) > 0           # face visible de la Terre
+            clip = np.c_[w, np.ones(len(w))] @ pv.T
+            ok = front & (clip[:, 3] > 0)
+            x = (clip[:, 0] / clip[:, 3] + 1) / 2 * self.w
+            y = (1 - clip[:, 1] / clip[:, 3]) / 2 * self.h
+            band = ok & (np.abs(y - sy) < ch / 2 + 8) & (np.abs(x - sx) < 0.45 * self.w)
+            gap = 14 * self.h / 1080
+            right, left = x[band & (x > sx)], x[band & (x < sx)]
+            if right.size:
+                right_x = max(right_x, float(right.max()) + gap)
+            if left.size:
+                left_x = min(left_x, float(left.min()) - gap - cw)
         if right_x + cw <= self.w - 24:
             return right_x
-        left = x[band & (x < sx)]
-        left_x = min(sx - mw * 0.6, float(left.min()) - gap if left.size else sx) - cw
         return left_x if left_x >= 24 else sx + mw * 0.6
 
     @staticmethod
@@ -1770,7 +2056,8 @@ def main():
     ap.add_argument("--stats", action="store_true", help="affiche la cadence réelle toutes les 10 s")
     ap.add_argument("--no-tour", action="store_true", help="vue principale : globe fixe, sans visite des capitales")
     ap.add_argument("--capital", help="vue principale : première étape de la visite "
-                                      "(code pays, ex. fr, ou « avion », « satellite », « telescope », « iss », « tiangong », « hubble »)")
+                                      "(code pays, ex. fr, ou « avion », « satellite », « telescope », « iss », « tiangong », « hubble », « lune »)")
+    ap.add_argument("--at", help="date simulée, ex. 2026-08-12T17:45Z (tests)")
     args = ap.parse_args()
 
     win = make_window(args)
@@ -1793,6 +2080,10 @@ def main():
     ]
     next_tle_check = 0.0
     start_real = time.time()
+    sim0 = start_real
+    if args.at:
+        from datetime import datetime
+        sim0 = datetime.fromisoformat(args.at.replace("Z", "+00:00")).timestamp()
     start_mono = time.monotonic()
     frame_dt = 1.0 / args.fps
     shot_at = time.monotonic() + args.shot_after if args.screenshot else None
@@ -1801,7 +2092,7 @@ def main():
     while not glfw.window_should_close(win):
         t_frame = time.monotonic()
         glfw.poll_events()
-        now = start_real + (time.time() - start_real) * args.speed
+        now = sim0 + (time.time() - start_real) * args.speed
 
         if click and t_frame >= next_click_check:
             # contrôle rapproché au démarrage, puis toutes les 10 s
