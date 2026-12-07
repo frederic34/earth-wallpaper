@@ -30,6 +30,7 @@ PLANE_FILE = ROOT / "data" / "planes.json"
 CAPITALS_FILE = ROOT / "assets" / "capitals.json"
 FLAGS = ROOT / "assets" / "flags"
 ICAO_FILE = ROOT / "assets" / "icao_ranges.json"
+BORDERS_FILE = ROOT / "assets" / "borders.npz"     # contours des pays (tools/build_borders.py)
 FONT = "/usr/share/fonts/truetype/ubuntu/Ubuntu-L.ttf"
 FONT_REG = "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"
 
@@ -100,6 +101,8 @@ TOUR_PICK = {"avion": 0.4, "satellite": 0.4, "telescope": 0.2}   # répartition 
 TOUR_VEHICLES = ("avion", "satellite", "telescope", "iss", "tiangong", "hubble")
 TOUR_TILT = 14 * math.pi / 180  # vue légèrement oblique, depuis le sud
 TOUR_FPS = 30                   # cadence pendant les trajets (fluidité), sinon --fps
+BORDER_COLOR = (1.0, 0.86, 0.55)  # contour du pays visité : or pâle
+BORDER_DRAW = 2.5               # secondes pour tracer le contour à l'arrivée
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +335,72 @@ LINE_FS = """
 in vec3 vColor;
 out vec4 fragColor;
 void main() { fragColor = vec4(vColor, 1.0); }
+"""
+
+# Contour d'un pays : segments élargis en rubans à l'écran (épaisseur en pixels, bords
+# lissés), tracés progressivement le long de chaque anneau (in_s de 0 à 1).
+BORDER_VS = """
+#version 330
+uniform mat4 uProj, uView, uModel;
+uniform vec3 uSun;
+in vec3 in_pos; in float in_s;
+out float gS; out float gLight;
+void main() {
+    vec4 wp = uModel * vec4(in_pos, 1.0);
+    gS = in_s;
+    gLight = smoothstep(-0.2, 0.15, dot(normalize(wp.xyz), uSun));
+    gl_Position = uProj * uView * wp;
+}
+"""
+
+BORDER_GS = """
+#version 330
+layout(lines) in;
+layout(triangle_strip, max_vertices = 4) out;
+uniform vec2 uViewport;
+uniform float uWidth;
+in float gS[]; in float gLight[];
+out float vS; out float vLight; out float vAcross;
+void main() {
+    vec4 a = gl_in[0].gl_Position, b = gl_in[1].gl_Position;
+    if (a.w <= 0.0 || b.w <= 0.0) return;
+    vec2 half_vp = 0.5 * uViewport;
+    vec2 d = (b.xy / b.w - a.xy / a.w) * half_vp;            // en pixels
+    float len = length(d);
+    d = len > 1e-4 ? d / len : vec2(1.0, 0.0);
+    float hw = 0.5 * uWidth + 1.0;                            // +1 px pour l'anticrénelage
+    vec2 n = vec2(-d.y, d.x) * hw / half_vp;
+    vec2 e = d * 0.5 * uWidth / half_vp;                      // prolonge un peu : jointures pleines
+    vec4 p[2] = vec4[2](a, b);
+    for (int i = 0; i < 2; i++) {
+        float side = i == 0 ? -1.0 : 1.0;
+        for (int j = 0; j < 2; j++) {
+            float across = j == 0 ? -1.0 : 1.0;
+            vec2 off = n * across + e * side;
+            gl_Position = vec4(p[i].xy + off * p[i].w, p[i].zw);
+            vS = gS[i]; vLight = gLight[i]; vAcross = across;
+            EmitVertex();
+        }
+    }
+    EndPrimitive();
+}
+"""
+
+BORDER_FS = """
+#version 330
+uniform vec3 uColor;
+uniform float uAlpha, uWidth, uReveal, uSoft;
+in float vS; in float vLight; in float vAcross;
+out vec4 fragColor;
+void main() {
+    if (vS > uReveal) discard;
+    float hw = 0.5 * uWidth + 1.0;
+    float d = abs(vAcross) * hw;
+    float core = clamp(0.5 * uWidth + 0.5 - d, 0.0, 1.0);
+    float glow = pow(max(1.0 - d / hw, 0.0), 2.0);
+    float a = mix(core, glow, uSoft) * uAlpha * mix(0.55, 1.0, vLight);
+    fragColor = vec4(uColor * a, a);
+}
 """
 
 AURORA_VS = """
@@ -773,6 +842,7 @@ class CapitalTour:
         self.fly = 6.0
         self.flying = True
         self.alpha = 0.0
+        self.dwell = -1.0                      # secondes depuis l'arrivée (-1 en vol)
         self.target = None
 
     def _capital(self, i):
@@ -843,8 +913,9 @@ class CapitalTour:
                 e0, e1 = r0 + prev.h * (1 - TOUR_PUSH), r1 + cur.h
                 bump = max(0.0, TOUR_FAR - (e0 + e1) / 2) * min(1.0, ang / (math.pi / 2)) ** 0.8
                 e = e0 + (e1 - e0) * s + bump * math.sin(math.pi * s)
-            self.alpha = 0.0
+            self.alpha, self.dwell = 0.0, -1.0
         else:
+            self.dwell = u - self.fly
             w = (u - self.fly) / TOUR_DWELL
             lat, lon, r, tilt = la1, lo1, r1, cur.tilt
             e = r1 + cur.h * (1 - TOUR_PUSH * w)
@@ -873,6 +944,10 @@ class Scene:
         self.p_quad = ctx.program(vertex_shader=QUAD_VS, fragment_shader=QUAD_FS)
         self.p_quake = ctx.program(vertex_shader=QUAKE_VS, fragment_shader=QUAKE_FS)
         self.p_aurora = ctx.program(vertex_shader=AURORA_VS, fragment_shader=AURORA_FS)
+        self.p_border = ctx.program(vertex_shader=BORDER_VS, geometry_shader=BORDER_GS,
+                                    fragment_shader=BORDER_FS)
+        self.borders, self.border = None, (None, None)
+        self.border_pts, self.cap_x = None, None    # points du contour (placement de la légende)
         data, idx = sphere(1.0, 192, 96)
         tri = idx.reshape(-1, 3)
         tri = tri[(np.abs(data[tri, 1]) > 0.5).any(1)]       # calottes au-delà de 30° de latitude
@@ -1080,6 +1155,85 @@ class Scene:
             (self.ctx.buffer(np.array(rows, dtype="f4")), "3f 3f 3f 1f 1f 1f /i",
              "in_c", "in_e1", "in_e2", "in_r", "in_t0", "in_seed"),
         ])
+
+    # --- visite : contour du pays ----------------------------------------
+    def _border_vao(self, cc):
+        """Segments (GL_LINES) du contour d'un pays, juste au-dessus du sol, ou None."""
+        if self.borders is None:
+            try:
+                with np.load(BORDERS_FILE) as z:
+                    self.borders = {k: z[k] for k in z.files}
+                self.borders["index"] = {c: i for i, c in enumerate(self.borders["codes"].tolist())}
+            except (OSError, ValueError, KeyError) as exc:
+                print(f"contours des pays indisponibles : {exc}", flush=True)
+                self.borders = {}
+        b = self.borders
+        k = b.get("index", {}).get(cc)
+        if k is None:
+            return None
+        rows = []
+        for r in range(b["first"][k], b["first"][k + 1]):
+            ll = b["pts"][b["rings"][r]:b["rings"][r + 1]].astype("f8") * (180 / 32767)
+            a, c = ll[:-1], ll[1:]
+            # coupure des anneaux à l'antiméridien (Fidji, Kiribati…) : pas de trait le long de ±180°
+            keep = ~((np.abs(a[:, 0]) > 179.9) & (np.abs(c[:, 0]) > 179.9))
+            seg = np.hypot(c[:, 0] - a[:, 0], c[:, 1] - a[:, 1])
+            cum = np.concatenate([[0.0], np.cumsum(seg)])
+            total = cum[-1] or 1.0
+            # découpe en pas de 0,5° au plus : une corde plus longue passerait sous la surface
+            n = np.where(keep, np.maximum(1, np.ceil(seg / 0.5)).astype(int), 0)
+            if not n.sum():
+                continue
+            i = np.repeat(np.arange(len(seg)), n)
+            m = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
+            t0, t1 = m / n[i], (m + 1) / n[i]
+            for t in (t0, t1):
+                lon, lat = a[i, 0] + (c[i, 0] - a[i, 0]) * t, a[i, 1] + (c[i, 1] - a[i, 1]) * t
+                la, lo = lat * DEG, lon * DEG
+                rows.append(np.stack([np.cos(la) * np.cos(lo) * 1.0015, np.sin(la) * 1.0015,
+                                      -np.cos(la) * np.sin(lo) * 1.0015, (cum[i] + seg[i] * t) / total], 1))
+        if not rows:
+            return None
+        starts = np.concatenate([r[:, :3] for r in rows[0::2]])
+        self.border_pts = starts[:: max(1, len(starts) // 3000)].copy()
+        # rows alterne (début, fin) par anneau : on entrelace pour obtenir des paires de sommets
+        pairs = [np.stack([rows[j], rows[j + 1]], 1).reshape(-1, 4) for j in range(0, len(rows), 2)]
+        buf = self.ctx.buffer(np.concatenate(pairs).astype("f4"))
+        return self.ctx.vertex_array(self.p_border, [(buf, "3f 1f", "in_pos", "in_s")]), buf
+
+    def _draw_border(self, P, V, model, sun):
+        tour = self.tour
+        stop = tour.cur if tour else None
+        cc = stop.key if stop is not None and stop.flag == stop.key else None
+        if cc is None or tour.alpha <= 0.01:
+            return
+        if self.border[0] != cc:
+            if self.border[1]:
+                for res in self.border[1]:
+                    res.release()
+            self.border_pts = None
+            self.border = (cc, self._border_vao(cc))
+        if not self.border[1]:
+            return
+        ctx = self.ctx
+        ctx.enable(moderngl.BLEND | moderngl.DEPTH_TEST)
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.blend_func = moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA
+        ctx.screen.depth_mask = False
+        pb = self.p_border
+        pb["uProj"].write(P)
+        pb["uView"].write(V)
+        pb["uModel"].write(gl(model))
+        pb["uSun"].value = tuple(sun)
+        pb["uViewport"].value = (float(self.w), float(self.h))
+        pb["uColor"].value = BORDER_COLOR
+        pb["uReveal"].value = _smooth(tour.dwell / BORDER_DRAW) * 1.0001
+        k = self.h / 1080
+        for width, soft, alpha in ((6.0 * k, 1.0, 0.16), (1.8 * k, 0.0, 0.9)):   # halo, puis trait
+            pb["uWidth"].value = width
+            pb["uSoft"].value = soft
+            pb["uAlpha"].value = alpha * tour.alpha
+            self.border[1][0].render(moderngl.LINES)
 
     # --- visite : avions et satellites ----------------------------------
     def _vehicle(self, now, kind=None):
@@ -1405,6 +1559,11 @@ class Scene:
             self.tex_clouds.use(3)
         self.earth.render()
 
+        # contour du pays visité (sous l'atmosphère, qui le voile près du bord)
+        if self.tour:
+            self._draw_border(P, V, rot_y(gmst(now)), sun)
+            ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+
         # atmosphère
         ctx.enable(moderngl.BLEND)
         ctx.blend_func = moderngl.ONE, moderngl.ONE
@@ -1535,6 +1694,7 @@ class Scene:
                     if self.caption:
                         self.caption[0].release()
                     self.caption, self.caption_cc = self._caption(stop), stop
+                    self.cap_x = None
                 if self.marker is None:
                     self.marker = self._marker()
                 p = self.tour.target
@@ -1546,7 +1706,11 @@ class Scene:
                     mw, mh = self.marker[1]
                     self._draw_quad(self.marker, sx - mw / 2, sy - mh / 2, a)
                     cw, ch = self.caption[1]
-                    self._draw_quad(self.caption, sx + mw * 0.6, sy - ch / 2, a)
+                    x = self._caption_x(stop, sx, sy, cw, ch, mw, model, proj @ view, eye)
+                    if self.cap_x is None:
+                        self.cap_x = x
+                    self.cap_x += (x - self.cap_x) * 0.25                # sans à-coups
+                    self._draw_quad(self.caption, self.cap_x, sy - ch / 2, a)
             for lab, c, _t in self.quake_labels:
                 p = model[:3, :3] @ c
                 to_eye = eye - p
@@ -1556,6 +1720,30 @@ class Scene:
                 sx = (clip[0] / clip[3] + 1) / 2 * self.w
                 sy = (1 - clip[1] / clip[3]) / 2 * self.h
                 self._draw_quad(lab, sx + 10, sy - lab[1][1] / 2)
+
+    def _caption_x(self, stop, sx, sy, cw, ch, mw, model, pv, eye):
+        """Abscisse de la légende : à droite du marqueur, mais au-delà du contour du pays
+        sur la hauteur qu'elle occupe ; à gauche du contour si la place manque à droite."""
+        right_x = sx + mw * 0.6
+        pts = self.border_pts
+        if pts is None or self.border[0] != stop.key:
+            return right_x
+        w = pts @ model[:3, :3].T
+        front = np.einsum("ij,ij->i", w, eye - w) > 0           # face visible de la Terre
+        clip = np.c_[w, np.ones(len(w))] @ pv.T
+        ok = front & (clip[:, 3] > 0)
+        x = (clip[:, 0] / clip[:, 3] + 1) / 2 * self.w
+        y = (1 - clip[:, 1] / clip[:, 3]) / 2 * self.h
+        band = ok & (np.abs(y - sy) < ch / 2 + 8) & (np.abs(x - sx) < 0.45 * self.w)
+        gap = 14 * self.h / 1080
+        right = x[band & (x > sx)]
+        if right.size:
+            right_x = max(right_x, float(right.max()) + gap)
+        if right_x + cw <= self.w - 24:
+            return right_x
+        left = x[band & (x < sx)]
+        left_x = min(sx - mw * 0.6, float(left.min()) - gap if left.size else sx) - cw
+        return left_x if left_x >= 24 else sx + mw * 0.6
 
     @staticmethod
     def _occluded(p, eye):

@@ -49,7 +49,9 @@ actifs, à leur position réelle, calculée en continu.
 - **Visite des capitales** (écran principal) : la caméra vole d'une capitale à
   l'autre, dans un ordre aléatoire qui passe par 194 pays (membres de l'ONU,
   Vatican et Palestine, sauf la Russie) avant de recommencer. Elle reste 24 s au-dessus de chacune,
-  avec le drapeau, le nom de la capitale, le pays et les coordonnées, puis repart :
+  avec le drapeau, le nom de la capitale, le pays et les coordonnées. Le contour du
+  pays se dessine en or pâle à l'arrivée (frontières Natural Earth, point de vue de la
+  France pour les territoires disputés), puis la caméra repart :
   4 à 8,5 s de trajet, en reculant jusqu'à voir la Terre entière quand le saut est
   long. Pendant les trajets, la cadence monte à 30 images/s pour rester fluide.
   Une étape sur quatre environ, la caméra va plutôt suivre un avion, un satellite
@@ -130,6 +132,7 @@ Pour désactiver le démarrage automatique, supprime
 | `data/planes.json` | Avions en vol : latitude, longitude, altitude, cap, vitesse, heure de la position ; adresse OACI, indicatif, type |
 | `assets/capitals.json`, `assets/flags/` | Les 195 pays (nom français, capitale, coordonnées) et leurs drapeaux, fournis avec le dépôt ; `"tour": false` exclut un pays de la visite (la Russie) |
 | `assets/icao_ranges.json` | Blocs d'adresses OACI par pays : le pays d'immatriculation d'un avion |
+| `assets/borders.npz` | Contour de chacun de ces pays, simplifié à ~1 km près (560 Ko), régénéré par `tools/build_borders.py` |
 | `tools/build_capitals.py` | Régénère ces trois fichiers (Wikidata, flagcdn.com, table OACI de tar1090) ; à relancer si une capitale change |
 | `data/active.tle` | Cache des orbites (CelesTrak `GROUP=active`), rafraîchi au plus toutes les 12 h |
 | `assets/textures/` | Textures de la Terre (jour, nuit, relief/rugosité/nuages), fournies avec les exemples three.js et dérivées des images NASA |
@@ -169,7 +172,8 @@ La liste des capitales vient de [Wikidata](https://www.wikidata.org) (CC0) ; les
 drapeaux de `assets/flags/` viennent de [flagcdn.com](https://flagcdn.com), qui
 reprend les images de Wikimedia Commons (domaine public pour l'essentiel). Les blocs
 d'adresses OACI proviennent de l'annexe 10 de l'OACI, dans la version qu'en tient
-[tar1090](https://github.com/wiedehopf/tar1090).
+[tar1090](https://github.com/wiedehopf/tar1090). Les contours des pays viennent de
+[Natural Earth](https://www.naturalearthdata.com) (1:10m, domaine public).
 
 Les textures de `assets/textures/` proviennent des exemples de
 [three.js](https://github.com/mrdoob/three.js) (licence MIT) et sont dérivées
